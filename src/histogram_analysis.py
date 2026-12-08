@@ -100,6 +100,8 @@ def inspect_npz(path, *, frame=-1, zone=(3, 3), zero_bin=None, no_plot=False, ra
             bin_width_mm *= stored_voxel.shape[-1] / voxel.shape[-1]
         if zero_bin is None:
             zero_bin = np.nan if use_raw else float(data["zero_bin"])
+        if np.isfinite(zero_bin) and not (np.isfinite(bin_width_mm) and bin_width_mm > 0):
+            raise ValueError("A calibrated bin width is required to show the distance axis.")
         peaks = [f"peak {index + 1} = {distance:.2f} mm"
                  for index, distance in enumerate(distances[frame, row, col]) if np.isfinite(distance)]
         ranges = "Firmware range: " + (", ".join(peaks) if peaks else "no valid return")

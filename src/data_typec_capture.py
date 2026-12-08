@@ -74,10 +74,12 @@ def configure_sensor(app, mode, period_ms, iterations, app_regs, config_regs):
     return BASE_BIN_PS * (1 << bin_shift), BASE_BIN_PS * (1 << ref_bin_shift)
 
 
-def decode_measurement(app, header_type, mode_mask, results, histograms, mode):
+def decode_measurement(app, header_type, mode_mask, results, histograms, mode, *,
+                       fp_mode=None, peak_count=PEAK_COUNT):
     rows, columns = grid_shape(mode)
     exported_bins = MODES[mode]
-    fp_mode = app.cfg_fpMode
+    if fp_mode is None:
+        fp_mode = app.cfg_fpMode
     expected_results = 2 if fp_mode > app.FP_MODE_16x16 else 1
     expected_histograms = app.numberOfHistogramFramesPerMeasurement(fp_mode)
     if len(results) != expected_results or len(histograms) != expected_histograms:
@@ -121,11 +123,11 @@ def decode_measurement(app, header_type, mode_mask, results, histograms, mode):
     pixels = app.getFullPixelResult(results, toMM=True, deleteNone=False)
     if len(pixels) != rows or any(len(row) != columns for row in pixels):
         raise ValueError("The driver returned an incomplete distance grid.")
-    distance = np.full((rows, columns, PEAK_COUNT), np.nan, dtype=np.float32)
+    distance = np.full((rows, columns, peak_count), np.nan, dtype=np.float32)
     snr_raw = np.full_like(distance, np.nan)
     for row, pixels_row in enumerate(pixels):
         for col, pixel in enumerate(pixels_row):
-            for index, peak in enumerate(pixel["peaks"][:PEAK_COUNT]):
+            for index, peak in enumerate(pixel["peaks"][:peak_count]):
                 if peak["distance"] is not None and peak["distance"] > 0:
                     distance[row, col, index] = peak["distance"]
                     if peak["snr"] is not None:
@@ -184,8 +186,12 @@ def capture(args, output_path):
         raw_bin_width_ps=bin_ps, bin_merge_factor=factor, reference_bin_width_ps=ref_bin_ps,
         zero_bin=np.nan if args.zero_bin is None else args.zero_bin, period_ms=period_ms, iterations=args.iterations,
     )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"[4/5] Saving {output_path}...", flush=True)
+    return write_npz(output_path, fields)
+
+
+def write_npz(output_path, fields):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = NamedTemporaryFile(dir=output_path.parent, prefix=".tmf8829-", suffix=".npz", delete=False)
     temporary_path = Path(temporary.name)
     try:

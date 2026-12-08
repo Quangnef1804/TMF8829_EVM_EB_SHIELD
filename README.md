@@ -41,7 +41,24 @@ Connect the Shield directly over USB-C. Start the vendor ZeroMQ server and leave
 .\.venv\Scripts\python.exe .\drivers\tmf8829_driver_python\tmf8829\zeromq\tmf8829_zeromq_server.py
 ```
 
-Open the installed **TMF8829 EVM GUI** and select **Shield Board**. Stop the ZeroMQ server before running direct Python capture. For browser use, the [official Web GUI](https://ams-osram.github.io/tmf8829/tmf8829_web_gui.html) connects directly over USB in Chrome or Edge.
+Open **TMF8829 EVM GUI**, select **Shield Board**, choose a single range mode with metric distance output, then open the **Histograms** tab and enable **Run**. Keep the tab and measurement settings fixed while recording. The [vendor guide](https://look.ams-osram.com/m/638e7bef89adadab/original/TMF8829-EVM-UG001071-1-00.pdf) also describes the depth map, 3D scatter, intensity view, and built-in logging.
+
+In another terminal, view the latest frame as it arrives. The Python window shows the selected zone's histogram and firmware peak distances. Close the window or press Ctrl+C to stop. Live view does not write an NPZ.
+
+```powershell
+.\.venv\Scripts\python.exe .\src\gui_capture.py --live --zone 3 3
+```
+
+To save a capture and inspect it later, run:
+
+```powershell
+.\.venv\Scripts\python.exe .\src\gui_capture.py --frames 10 --output tmf8829_gui.npz
+.\.venv\Scripts\python.exe .\src\histogram_analysis.py --input tmf8829_gui.npz --zone 3 3
+```
+
+The recorder subscribes to the local ZeroMQ data stream and saves complete measurements under `outputs/YYYYMMDD/`. The NPZ includes raw and reference histograms, firmware distance and SNR for the configured peaks, frame counters and host arrival timestamps. Pass `--bin-width-ps` and `--zero-bin` when both calibration values are known. The packets do not include the bin width.
+
+Stop the ZeroMQ server before running direct USB-C capture. The [official Web GUI](https://ams-osram.github.io/tmf8829/tmf8829_web_gui.html) uses a separate direct USB connection in Chrome or Edge.
 
 ## Arduino UNO R3 (optional)
 
