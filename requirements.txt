@@ -1,0 +1,17 @@
+# Windows x64. Run drivers/setup_drivers.py first, then install from the project root.
+# Keep project Python dependencies here and group additions by purpose.
+
+# Official ams OSRAM USB-C driver wheels
+./drivers/tmf8829_driver_python/packages/corefw_c-2.2.1-cp38-abi3-win_amd64.whl
+./drivers/tmf8829_driver_python/packages/aos_com-1.0.24-py3-none-any.whl
+
+# Sensor communication and firmware images
+pyserial
+intelhex
+
+# Capture arrays and histogram visualization
+numpy
+matplotlib
+
+# ZeroMQ backend for the official desktop GUI
+pyzmq

@@ -1,91 +1,54 @@
-TMF8829 EVM EB SHIELD - USB-C Capture
-=====================================
+# TMF8829 EVM EB Shield
 
-The ams OSRAM TMF8829 is a multi-zone direct time-of-flight (dToF) sensor.
-It uses SPADs to accumulate photon returns in time-bin histograms. The sensor
-firmware also reports the ranges of detected peaks and their SNR codes.
+Capture multi-zone direct time-of-flight (dToF) measurements over USB-C and inspect saved histograms. Supported grids are 8×8, 16×16, 32×32 and 48×32.
 
-This project connects a Windows PC to the USB-C port on the EVM Shield. The
-bundled ams OSRAM Python driver communicates with the sensor over the Shield's
-SPI bridge. The capture script requests up to two firmware peaks per zone and
-supports these modes:
+## Windows setup
 
-  Mode (columns x rows)    Rows    Columns    Histogram bins per zone
-  8x8                         8          8                       256
-  16x16                      16         16                        64
-  32x32                      32         32                        64
-  48x32                      32         48                        64
+Run from the project root with Git and Python 3.10.11 or later (Windows x64).
 
-Setup on Windows x64
---------------------
-Connect the Shield directly with a USB-C data cable. Close the evaluation GUI
-or ZeroMQ server if either is using the board. Run the following from the root
-of this project in PowerShell with Python 3.10.11 or later:
+```powershell
+python .\drivers\setup_drivers.py
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
-  python -m venv .venv
-  .\.venv\Scripts\Activate.ps1
-  python -m pip install -r requirements.txt
+The setup script downloads the official ams OSRAM drivers to `drivers/` at fixed revisions and reuses existing checkouts. The requirements file installs the USB-C driver wheels and Python dependencies for capture and the ZeroMQ server.
 
-Official drivers
-----------------
-  drivers/tmf8829_driver_python/   ams OSRAM Python driver, commit cae8ff1
-  drivers/tmf8829_driver_arduino/  ams OSRAM Arduino UNO sketch, release v1.2.5
+## Capture and view
 
-USB-C capture uses the Python driver. To select another checkout, pass its
-root with --driver-dir. For Arduino UNO over I2C, the vendor sketch is in
-drivers/tmf8829_driver_arduino/tmf8829/.
+Connect the Shield with a USB-C data cable and close the evaluation GUI if it is using the board.
 
-1. Capture one frame in 48x32 mode
----------------------------------
-This command saves the complete measurement and opens the histogram for the
-default zone [3, 3]. Add --no-plot to save and print without opening a window.
+```powershell
+.\.venv\Scripts\python.exe .\src\data_typec_capture.py --mode 48x32 --frames 1 --output tmf8829_48x32.npz
+.\.venv\Scripts\python.exe .\src\histogram_analysis.py --input tmf8829_48x32.npz --zone 3 3
+```
 
-  python .\src\data_typec_capture.py --mode 48x32 --frames 1 --output tmf8829_48x32.npz
+Captures are saved under `outputs/YYYYMMDD/` (Japan time). Pass the file path to open an earlier capture. Zone indices are zero-based row and column. The viewer defaults to the last frame.
 
-The NPZ file goes to outputs/YYYYMMDD/ using Japan Standard Time, for example
-outputs/20261208/tmf8829_48x32.npz. The script creates the date folder on the
-first successful capture. Reusing a filename on the same date replaces that
-file. Use a distinct filename for each acquisition you want to keep.
+## Official EVM GUI (optional)
 
-2. Visualize the histogram at zone [3, 3]
-----------------------------------------
-Use src/histogram_analysis.py to inspect saved measurements offline. A
-filename opens a matching file in the current directory or today's output
-folder. To open an earlier capture, pass its full or relative path.
+The [ams OSRAM release repository](https://github.com/ams-OSRAM/tmf8829_evm_gui) contains release notes and the Windows installer. Run this command from the project root after Windows setup:
 
-  python .\src\histogram_analysis.py --input tmf8829_48x32.npz --zone 3 3
-  python .\src\histogram_analysis.py --input .\outputs\20261208\tmf8829_48x32.npz --zone 3 3
+```powershell
+.\.venv\Scripts\python.exe .\tools\setup_gui.py --install
+```
 
-Zone coordinates are zero-based row and column indices. The plot marks the
-largest raw bin and lists the firmware ranges for that zone. Hover over the
-plot to read bin counts. Use --zero-bin with a calibrated zero bin to add an
-estimated distance axis. If an earlier NPZ contains merged and original bins,
-use --raw to display the original histogram.
+Complete the installer prompts. Omit `--install` to only download and verify the installer. The setup can be rerun after cloning the project. The vendor checkout and installer are stored locally under `tools/`.
 
-3. Capture 100 frames and inspect the first
--------------------------------------------
-The NPZ stores each frame separately. The viewer defaults to the last frame.
+Connect the Shield directly over USB-C. Start the vendor ZeroMQ server and leave its terminal open:
 
-  python .\src\data_typec_capture.py --mode 8x8 --frames 100 --output tmf8829_8x8_100frames.npz --no-plot
-  python .\src\histogram_analysis.py --input tmf8829_8x8_100frames.npz --frame 0 --zone 3 3
+```powershell
+.\.venv\Scripts\python.exe .\drivers\tmf8829_driver_python\tmf8829\zeromq\tmf8829_zeromq_server.py
+```
 
-NPZ contents
-------------
-  voxel        Raw histogram counts with shape (frames, rows, columns, bins).
-  calib        Reference histograms provided by the sensor.
-  distance_mm  Firmware range estimates with shape (frames, rows, columns, 2).
-  snr_raw      Firmware SNR codes with the same shape as distance_mm.
+Open the installed **TMF8829 EVM GUI** and select **Shield Board**. Stop the ZeroMQ server before running direct Python capture. For browser use, the [official Web GUI](https://ams-osram.github.io/tmf8829/tmf8829_web_gui.html) connects directly over USB in Chrome or Edge.
 
-Unavailable returns are stored as NaN. Each file also records the capture mode,
-sensor serial number, frame counters, measurement settings and bin widths.
+## Arduino UNO R3 (optional)
 
-References
-----------
-ams OSRAM TMF8829 product information and datasheet:
-https://ams-osram.com/products/sensor-solutions/direct-time-of-flight-sensors-dtof/ams-tmf8829-48x32-multi-zone-time-of-flight-sensor
+The Arduino driver is the separate I²C workflow. Open [the vendor sketch](drivers/tmf8829_driver_arduino/tmf8829/tmf8829.ino) in the Arduino IDE with the **Arduino AVR Boards** package. To build with Arduino CLI, run:
 
-ams OSRAM Python driver:
-https://github.com/ams-OSRAM/tmf8829_driver_python
-
-ams OSRAM Arduino driver for the separate Arduino UNO connection:
-https://github.com/ams-OSRAM/tmf8829_driver_arduino
+```powershell
+arduino-cli core update-index
+arduino-cli core install arduino:avr
+arduino-cli compile --fqbn arduino:avr:uno .\drivers\tmf8829_driver_arduino\tmf8829
+```

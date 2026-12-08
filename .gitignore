@@ -1,0 +1,15 @@
+# Local Python environment and cache
+/.venv/
+__pycache__/
+
+# Local captures and translations
+/outputs/
+/references/Bản dịch TV/
+
+# Official driver checkouts created by drivers/setup_drivers.py
+/drivers/tmf8829_driver_python/
+/drivers/tmf8829_driver_arduino/
+
+# Official EVM GUI repository and downloaded Windows installer
+/tools/tmf8829_evm_gui/
+/tools/tmf8829_evm_gui_release/
