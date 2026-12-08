@@ -12,11 +12,11 @@ import numpy as np
 import zmq
 
 if __package__:
-    from .data_typec_capture import DEFAULT_DRIVER, LIGHT_SPEED_MM_PER_PS, decode_measurement, write_npz
-    from .histogram_analysis import daily_output_dir, describe_histogram_bin
+    from .data_typec_capture import DEFAULT_DRIVER, LIGHT_SPEED_MM_PER_PS, decode_measurement
+    from .histogram_analysis import daily_output_dir, describe_histogram_bin, write_npz
 else:
-    from data_typec_capture import DEFAULT_DRIVER, LIGHT_SPEED_MM_PER_PS, decode_measurement, write_npz
-    from histogram_analysis import daily_output_dir, describe_histogram_bin
+    from data_typec_capture import DEFAULT_DRIVER, LIGHT_SPEED_MM_PER_PS, decode_measurement
+    from histogram_analysis import daily_output_dir, describe_histogram_bin, write_npz
 
 
 def decode_packet(packet):

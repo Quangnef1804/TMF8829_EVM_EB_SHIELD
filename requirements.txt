@@ -9,8 +9,9 @@
 pyserial
 intelhex
 
-# Capture arrays and histogram visualization
+# Capture arrays, histogram analysis, and visualization
 numpy
+scipy
 matplotlib
 
 # ZeroMQ backend for the official desktop GUI

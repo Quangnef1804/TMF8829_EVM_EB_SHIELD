@@ -25,6 +25,61 @@ Connect the Shield with a USB-C data cable and close the evaluation GUI if it is
 
 Captures are saved under `outputs/YYYYMMDD/` (Japan time). Pass the file path to open an earlier capture. Zone indices are zero-based row and column. The viewer defaults to the last frame.
 
+## Histogram feature maps
+
+Analyze every zone in every saved frame:
+
+```powershell
+.\.venv\Scripts\python.exe .\src\histogram_analysis.py --input tmf8829_48x32.npz --maps
+```
+
+This writes `tmf8829_48x32_features.npz` alongside the capture. Use `--frame 0` to process one frame, `--raw` to select native bins from a merged capture, or `--plot-maps` to view the last processed frame.
+
+| Maps | Shape in 48×32 mode | Meaning |
+| --- | --- | --- |
+| `peak_position_map`, `peak_amplitude_map`, `snr_map`, `fwhm_map` | `(N, 32, 48, K)` | Peak index in bins, counts above background, estimated linear SNR, and width in bins. Peaks are ordered by descending amplitude, with up to four saved by default. |
+| `background_map`, `peak_count_map` | `(N, 32, 48)` | Median counts per bin and number of peaks passing the thresholds before the saved-layer limit. |
+| `firmware_distance_map`, `firmware_confidence_map` | `(N, 32, 48, K_fw)` | Captured distance in mm and decoded confidence in firmware peak order. |
+
+The histogram SNR estimate is the amplitude above background divided by `sqrt(max(background, 1))`. Defaults are `--min-snr 5` and `--min-prominence 3` counts. Missing peaks and widths without two measurable half-height crossings are stored as NaN. Histogram-derived peak indices and widths stay in bins. Firmware confidence is decoded from `snr_raw` using [ams OSRAM AN001096, section 4.6.4.2](https://look.ams-osram.com/m/4e718be661792a2b/original/TMF8829-Host-driver-communication.pdf#page=24).
+
+## Sensor characterization
+
+Preview a feature NPZ without a reference:
+
+```powershell
+.\.venv\Scripts\python.exe .\src\sensor_characterization.py --input .\outputs\20261208\tmf8829_48x32_features.npz
+```
+
+Create a JSON manifest when measurements and references are available. This example assumes the manifest is saved in `experiments/`. Replace the illustrative reference and conditions with measured values.
+
+```json
+{
+  "captures": [
+    {
+      "id": "E01_pom_500mm",
+      "features": "../outputs/YYYYMMDD/pom_500mm_features.npz",
+      "experiment": "distance",
+      "material": "POM",
+      "angle_deg": 0,
+      "ambient_lux": 350,
+      "ground_truth_mm": 500,
+      "static_scene": true
+    }
+  ]
+}
+```
+
+```powershell
+.\.venv\Scripts\python.exe .\src\sensor_characterization.py --manifest .\experiments\characterization.json
+```
+
+Paths in the manifest are relative to the manifest file. Ground truth is a measured distance in mm or a `.npy` array of per-zone reference distances `(rows, cols)` or `(original_frames, rows, cols)`. A scalar reference applies to the whole evaluated region. Use a per-zone reference when the distance along each ray differs. NaN entries are excluded from the error metrics. Optional `roi` is `[start_row, stop_row, start_column, stop_column]` with zero-based indices and exclusive stops. Angles are measured from the target surface normal.
+
+The report writes one CSV row per capture and creates the three comparison plots and per-zone mean signed error maps when the required data is available. It reports validity and multi-return rates over the ROI. Error metrics use valid measured/reference pairs. Sample standard deviation describes the signed errors, and repeatability reports the median within-zone standard deviation for static captures with at least two valid frames per zone. Distance plot error bars show sample standard deviation. Error fields stay blank without a reference.
+
+`firmware_peak` and `histogram_peak` select independent layers and default to zero. Optional `period_ms`, `iterations_k`, and `notes` record experiment settings in the CSV. Use `--min-confidence` for an optional firmware confidence cutoff and `--outlier-mm` to count paired absolute errors above that cutoff in mm. Compare capture rows collected under matched conditions when evaluating material, angle, ambient light, or resolution.
+
 ## Official EVM GUI (optional)
 
 The [ams OSRAM release repository](https://github.com/ams-OSRAM/tmf8829_evm_gui) contains release notes and the Windows installer. Run this command from the project root after Windows setup:

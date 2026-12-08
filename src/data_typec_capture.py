@@ -10,14 +10,13 @@ import ctypes
 import sys
 from contextlib import ExitStack
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import numpy as np
 
 if __package__:
-    from .histogram_analysis import PROJECT_ROOT, daily_output_dir, inspect_npz, resolve_input
+    from .histogram_analysis import PROJECT_ROOT, daily_output_dir, inspect_npz, resolve_input, write_npz
 else:
-    from histogram_analysis import PROJECT_ROOT, daily_output_dir, inspect_npz, resolve_input
+    from histogram_analysis import PROJECT_ROOT, daily_output_dir, inspect_npz, resolve_input, write_npz
 
 
 # Mode names use column x row order. The values are exported bins per zone.
@@ -188,19 +187,6 @@ def capture(args, output_path):
     )
     print(f"[4/5] Saving {output_path}...", flush=True)
     return write_npz(output_path, fields)
-
-
-def write_npz(output_path, fields):
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = NamedTemporaryFile(dir=output_path.parent, prefix=".tmf8829-", suffix=".npz", delete=False)
-    temporary_path = Path(temporary.name)
-    try:
-        with temporary:
-            np.savez_compressed(temporary, **fields)
-        temporary_path.replace(output_path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
-    return output_path
 
 
 def main():
