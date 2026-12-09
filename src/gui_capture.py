@@ -2,6 +2,7 @@
 
 import ctypes
 import math
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,12 +10,13 @@ from pathlib import Path
 import numpy as np
 import zmq
 
-if __package__:
-    from .data_typec_capture import DEFAULT_DRIVER, LIGHT_SPEED_MM_PER_PS, decode_measurement
-    from .histogram_analysis import daily_output_dir, describe_histogram_bin, write_npz
-else:
-    from data_typec_capture import DEFAULT_DRIVER, LIGHT_SPEED_MM_PER_PS, decode_measurement
-    from histogram_analysis import daily_output_dir, describe_histogram_bin, write_npz
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.capture_io import daily_output_dir, write_npz
+from src.data_typec_capture import DEFAULT_DRIVER, decode_measurement
+from src.histogram_view import describe_histogram_bin
+from src.temporal_analysis import LIGHT_SPEED_MM_PER_PS
 
 
 def decode_packet(packet):
@@ -207,9 +209,6 @@ def view_live(args):
 
 
 if __name__ == "__main__":
-    import sys
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from scripts.gui_capture import main
 
     raise SystemExit(main())

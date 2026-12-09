@@ -1,286 +1,21 @@
-"""Inspect a saved TMF8829 histogram or extract feature maps across its full grid."""
+"""Extract histogram features and summarize their repeatability over a capture."""
 
 import sys
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import numpy as np
+from numpy.typing import NDArray
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.capture_io import histogram_timing, load_zone_histogram, select_histograms
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-OUTPUT_ROOT = PROJECT_ROOT / "outputs"
-JST = timezone(timedelta(hours=9), name="JST")
-
-
-def daily_output_dir():
-    return OUTPUT_ROOT / datetime.now(JST).strftime("%Y%m%d")
-
-
-def resolve_input(path):
-    path = path.expanduser()
-    if path.is_file() or path.parent != Path("."):
-        return path
-    return daily_output_dir() / path.name
-
-
-def write_npz(output_path, fields):
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = NamedTemporaryFile(dir=output_path.parent, prefix=".tmf8829-", suffix=".npz", delete=False)
-    temporary_path = Path(temporary.name)
-    try:
-        with temporary:
-            np.savez_compressed(temporary, **fields)
-        temporary_path.replace(output_path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
-    return output_path
-
-
-def describe_histogram_bin(bin_index, count, bin_width_mm, zero_bin):
-    description = f"Bin {bin_index} | {count:,} counts"
-    if np.isfinite(zero_bin):
-        distance_mm = (bin_index - zero_bin) * bin_width_mm
-        description += f" | {distance_mm:.2f} mm"
-    return description
-
-
-def histogram_view(ax, bin_count, zone, bin_width_mm, zero_bin, *, time_bin_ns=None):
-    bins = np.arange(bin_count)
-    line, = ax.plot(bins, np.zeros(bin_count), color="tab:blue", linewidth=1.3)
-    peak_line = ax.axvline(0, color="tab:red", linestyle="--", alpha=0.65, visible=False)
-    peak_dot, = ax.plot([], [], "o", color="tab:red", zorder=3, visible=False)
-    peak_note = ax.annotate("", xy=(0, 0), xytext=(14, -12), textcoords="offset points", va="top",
-                            bbox=dict(boxstyle="round,pad=0.4", facecolor="white", edgecolor="tab:red"),
-                            visible=False)
-    empty_note = ax.text(0.5, 0.85, "All bins are zero", transform=ax.transAxes, ha="center", visible=False)
-    ax.set(xlabel="Bin index", ylabel="Counts", xlim=(-0.5, bin_count - 0.5))
-    ax.minorticks_on()
-    ax.set_xticks(bins[::max(1, bin_count // 16)])
-    ax.grid(which="major", color="0.78", linewidth=0.8)
-    ax.grid(which="minor", color="0.91", linewidth=0.5)
-
-    if time_bin_ns is not None and np.isfinite(time_bin_ns):
-        calibrated = np.isfinite(zero_bin)
-        origin = zero_bin if calibrated else 0.0
-        time_axis = ax.secondary_xaxis("top", functions=(
-            lambda index: (index - origin) * time_bin_ns,
-            lambda time: time / time_bin_ns + origin,
-        ))
-        time_axis.set_xlabel("Calibrated time of flight (ns)" if calibrated else "Time on histogram axis (ns)")
-    elif np.isfinite(zero_bin):
-        distance_axis = ax.secondary_xaxis("top", functions=(
-            lambda index: (index - zero_bin) * bin_width_mm,
-            lambda distance: distance / bin_width_mm + zero_bin,
-        ))
-        distance_axis.set_xlabel("Estimated distance from the supplied zero bin (mm)")
-
-    def bin_label(index, count):
-        if time_bin_ns is None:
-            return describe_histogram_bin(index, count, bin_width_mm, zero_bin)
-        return describe_histogram_bin(index, count, bin_width_mm, np.nan)
-
-    def format_coord(x, _y):
-        index = int(round(x))
-        if 0 <= index < bin_count:
-            return bin_label(index, line.get_ydata()[index])
-        return ""
-
-    def update(histogram, firmware_ranges, frame_label="", peak_position=None):
-        line.set_ydata(histogram)
-        ax.set_title(f"TMF8829 histogram - zone [{zone[0]}, {zone[1]}]{frame_label}\n{firmware_ranges}")
-        strongest = int(np.argmax(histogram))
-        position = strongest if peak_position is None else peak_position
-        peak_bin = int(round(position)) if np.isfinite(position) else strongest
-        count = histogram[peak_bin]
-        has_peak = np.isfinite(position) and count > 0
-        peak_line.set_visible(has_peak)
-        peak_dot.set_visible(has_peak)
-        peak_note.set_visible(has_peak)
-        empty_note.set_visible(not has_peak)
-        empty_note.set_text("All bins are zero" if histogram[strongest] == 0 else "No peak passed the selection")
-        if has_peak:
-            peak_line.set_xdata([peak_bin, peak_bin])
-            peak_dot.set_data([peak_bin], [count])
-            peak_note.xy = (peak_bin, count)
-            on_left = peak_bin < bin_count / 2
-            below_peak = count > 0.6 * ax.get_ylim()[1]
-            peak_note.set_position((14 if on_left else -14, -12 if below_peak else 12))
-            peak_note.set_ha("left" if on_left else "right")
-            peak_note.set_va("top" if below_peak else "bottom")
-            label = bin_label(peak_bin, count).replace(" | ", "\n")
-            peak_note.set_text("Peak\n" + label)
-
-    ax.format_coord = format_coord
-    return update
-
-
-def firmware_range_label(distances):
-    peaks = [f"peak {index + 1} = {distance:.2f} mm"
-             for index, distance in enumerate(distances) if np.isfinite(distance)]
-    return "Firmware range: " + (", ".join(peaks) if peaks else "no valid return")
-
-
-def plot_histogram(histogram, zone, firmware_ranges, bin_width_mm, zero_bin):
-    import matplotlib.pyplot as plt
-
-    _, ax = plt.subplots(figsize=(10, 5), layout="constrained")
-    update = histogram_view(ax, histogram.size, zone, bin_width_mm, zero_bin)
-    ax.set_ylim(0, max(1, float(histogram.max()) * 1.08))
-    update(histogram, firmware_ranges)
-    plt.show()
-
-
-def play_histograms(histograms, distances, zone, bin_width_mm, zero_bin, start_frame, fps, *,
-                    details=None, trend=None, title=None, time_bin_ns=None, peak_positions=None):
-    import matplotlib.pyplot as plt
-    from matplotlib.widgets import Button, Slider
-
-    last_frame = len(histograms) - 1
-    if last_frame == 0 and details is None:
-        print("This capture contains one frame. Opening its histogram.", flush=True)
-        plot_histogram(histograms[0], zone, firmware_range_label(distances[0]), bin_width_mm, zero_bin)
-        return
-
-    if details is None:
-        figure, ax = plt.subplots(figsize=(10, 6))
-        figure.subplots_adjust(left=0.1, right=0.96, bottom=0.25, top=0.79)
-    else:
-        figure = plt.figure(figsize=(13, 7))
-        figure.suptitle(title)
-        grid = figure.add_gridspec(2, 2, width_ratios=(1.7, 1), height_ratios=(3, 1),
-                                   left=0.08, right=0.97, bottom=0.23, top=0.79, hspace=0.55, wspace=0.26)
-        ax = figure.add_subplot(grid[0, 0])
-        trend_ax = figure.add_subplot(grid[1, 0])
-        info_ax = figure.add_subplot(grid[:, 1])
-        info_ax.set_axis_off()
-        info = info_ax.text(0, 1, "", va="top", fontfamily="monospace", fontsize=9)
-        label, values = trend
-        trend_ax.plot(np.arange(len(values)), values, color="tab:blue", marker=".", markersize=3)
-        trend_ax.set(xlabel="Frame index", ylabel=label, xlim=(-0.5, last_frame + 0.5))
-        trend_ax.grid(alpha=0.3)
-        if not np.isfinite(values).any():
-            trend_ax.text(0.5, 0.5, "No data for this metric", transform=trend_ax.transAxes, ha="center")
-        playhead = trend_ax.axvline(start_frame, color="tab:red", linewidth=1)
-    update = histogram_view(ax, histograms.shape[-1], zone, bin_width_mm, zero_bin, time_bin_ns=time_bin_ns)
-    ax.set_ylim(0, max(1, float(histograms.max()) * 1.08))
-
-    def render(index):
-        selected = None if peak_positions is None else peak_positions[index]
-        update(histograms[index], firmware_range_label(distances[index]), f" - frame {index}/{last_frame}", selected)
-        if details is not None:
-            info.set_text(details(index))
-            playhead.set_xdata([index, index])
-        figure.canvas.draw_idle()
-
-    if last_frame == 0:
-        render(0)
-        plt.show(block=True)
-        return
-
-    button = Button(figure.add_axes([0.10, 0.065, 0.13, 0.065]), "Play")
-    slider = Slider(figure.add_axes([0.34, 0.084, 0.54, 0.028]), "Frame", 0, last_frame,
-                    valinit=start_frame, valstep=1, valfmt="%d")
-    interval = max(1, round(min(1000 / fps, 2**31 - 1)))
-    timer = figure.canvas.new_timer(interval=interval)
-    playing = False
-
-    def set_playing(enabled):
-        nonlocal playing
-        playing = enabled
-        button.label.set_text("Pause" if enabled else "Play")
-        if enabled:
-            timer.start()
-        else:
-            timer.stop()
-        figure.canvas.draw_idle()
-
-    def show_frame(value):
-        index = int(value)
-        render(index)
-        if playing and index == last_frame:
-            set_playing(False)
-
-    def advance():
-        slider.set_val(min(int(slider.val) + 1, last_frame))
-
-    def toggle(_event):
-        if playing:
-            set_playing(False)
-        else:
-            if int(slider.val) == last_frame:
-                slider.set_val(0)
-            set_playing(True)
-
-    slider.on_changed(show_frame)
-    button.on_clicked(toggle)
-    timer.add_callback(advance)
-    show_frame(start_frame)
-    if start_frame < last_frame:
-        set_playing(True)
-    try:
-        plt.show(block=True)
-    finally:
-        timer.stop()
-
-
-def select_histograms(data, raw):
-    if "sensor" not in data or data["sensor"].item() != "TMF8829":
-        raise ValueError("Select a TMF8829 capture NPZ.")
-
-    stored = data["voxel"]
-    if raw and "voxel_raw" in data:
-        return data["voxel_raw"], "voxel_raw", stored.shape[-1]
-    if raw and "bin_merge_factor" in data and int(data["bin_merge_factor"]) > 1:
-        raise ValueError("The file uses merged bins and does not contain the original histogram.")
-    return stored, "voxel", stored.shape[-1]
-
-
-def read_zone_histograms(path, zone, zero_bin, raw):
-    print(f"Reading {path}...", flush=True)
-    row, col = zone
-    with np.load(path, allow_pickle=False) as data:
-        voxel, histogram_key, stored_bins = select_histograms(data, raw)
-        if voxel.ndim != 4 or any(size == 0 for size in voxel.shape):
-            raise ValueError("Expected a nonempty histogram grid (frames, rows, columns, bins).")
-        distance = data["distance_mm"]
-        if distance.ndim != 4 or distance.shape[:3] != voxel.shape[:3]:
-            raise ValueError("Firmware distances must match the histogram grid.")
-        print(f"  Histogram grid {voxel.shape}, reference {data['calib'].shape}", flush=True)
-        if not (0 <= row < voxel.shape[1] and 0 <= col < voxel.shape[2]):
-            raise ValueError(f"Zone [{row}, {col}] is outside the saved grid.")
-        histograms = voxel[:, row, col].copy()
-        distances = distance[:, row, col].copy()
-
-        use_raw = histogram_key == "voxel_raw"
-        bin_width_mm = float(data["bin_width_mm"])
-        if use_raw:
-            bin_width_mm *= stored_bins / voxel.shape[-1]
-        if zero_bin is None:
-            zero_bin = np.nan if use_raw else float(data["zero_bin"])
-        if np.isfinite(zero_bin) and not (np.isfinite(bin_width_mm) and bin_width_mm > 0):
-            raise ValueError("A calibrated bin width is required to show the distance axis.")
-    return histograms, distances, bin_width_mm, zero_bin
-
-
-def inspect_npz(path, *, frame=-1, zone=(3, 3), zero_bin=None, no_plot=False, raw=False, play_fps=None):
-    histograms, distances, bin_width_mm, zero_bin = read_zone_histograms(path, zone, zero_bin, raw)
-    if not -len(histograms) <= frame < len(histograms):
-        raise ValueError(f"Frame {frame} is out of range for {len(histograms)} saved frames.")
-    if play_fps is not None:
-        play_histograms(histograms, distances, zone, bin_width_mm, zero_bin, frame % len(histograms), play_fps)
-        return
-
-    histogram = histograms[frame]
-    ranges = firmware_range_label(distances[frame])
-    print(f"Histogram for zone [{zone[0]}, {zone[1]}] ({histogram.size} bins)", flush=True)
-    print(histogram.tolist())
-    print(ranges)
-    if np.any(histogram):
-        peak_bin = int(np.argmax(histogram))
-        print("Peak: " + describe_histogram_bin(peak_bin, histogram[peak_bin], bin_width_mm, zero_bin))
-    if not no_plot:
-        plot_histogram(histogram, zone, ranges, bin_width_mm, zero_bin)
+DEFAULT_MAX_PEAKS = 4
+DEFAULT_MIN_SNR = 5.0
+DEFAULT_MIN_PROMINENCE = 3.0
 
 
 def measure_fwhm(histogram, position, height, left_bound, right_bound):
@@ -356,7 +91,7 @@ def extract_histogram_features(voxel, *, max_peaks, min_snr, min_prominence, pea
 
 def build_feature_maps(path, *, frame, raw, max_peaks, min_snr, min_prominence):
     with np.load(path, allow_pickle=False) as data:
-        voxel, histogram_key, _ = select_histograms(data, raw)
+        voxel, histogram_key, stored_bins = select_histograms(data, raw)
         if voxel.ndim != 4 or len(voxel) == 0:
             raise ValueError("The capture must have a nonempty (frames, rows, columns, bins) histogram array.")
         frame_indices = np.arange(len(voxel))
@@ -371,8 +106,6 @@ def build_feature_maps(path, *, frame, raw, max_peaks, min_snr, min_prominence):
                 or confidence_codes.shape != distances.shape):
             raise ValueError("Firmware arrays must match the histogram grid and contain a peak axis.")
 
-        print(f"Analyzing {len(frame_indices)} frame(s), {voxel.shape[1]} rows x {voxel.shape[2]} columns, "
-              f"{voxel.shape[-1]} bins per zone...", flush=True)
         maps = extract_histogram_features(
             voxel if frame is None else voxel[frame_indices],
             max_peaks=max_peaks, min_snr=min_snr, min_prominence=min_prominence,
@@ -393,6 +126,7 @@ def build_feature_maps(path, *, frame, raw, max_peaks, min_snr, min_prominence):
         firmware_distances[~valid_distances] = np.nan
 
         rows, cols = voxel.shape[1:3]
+        width_ps, zero_bin = histogram_timing(data, histogram_key, voxel.shape[-1], stored_bins)
         maps.update(
             firmware_distance_map=firmware_distances,
             firmware_confidence_map=confidence,
@@ -401,6 +135,8 @@ def build_feature_maps(path, *, frame, raw, max_peaks, min_snr, min_prominence):
             source_npz=str(path.resolve()),
             source_histogram_key=histogram_key,
             histogram_bins=voxel.shape[-1],
+            bin_width_ps=width_ps,
+            zero_bin=zero_bin,
             frame_indices=frame_indices,
             max_peaks=max_peaks,
             min_snr=min_snr,
@@ -416,35 +152,196 @@ def build_feature_maps(path, *, frame, raw, max_peaks, min_snr, min_prominence):
     return maps
 
 
-def plot_feature_maps(maps):
-    import matplotlib.pyplot as plt
+def closest_peak_gap(positions: np.ndarray) -> np.ndarray:
+    """Return the closest pair separation per frame, with missing pairs as NaN."""
+    if positions.shape[-1] < 2:
+        return np.full(positions.shape[:-1], np.nan)
+    diffs = np.diff(np.sort(positions, axis=-1), axis=-1)
+    nearest = np.min(np.where(np.isfinite(diffs), diffs, np.inf), axis=-1)
+    return np.where(np.isfinite(nearest), nearest, np.nan)
 
-    plots = (
-        ("peak_position_map", "Peak position", "Bin"),
-        ("peak_amplitude_map", "Peak amplitude above background", "Counts"),
-        ("snr_map", "Histogram SNR estimate", "Ratio"),
-        ("fwhm_map", "Peak width at half maximum", "Bins"),
-        ("background_map", "Background", "Counts per bin"),
-        ("peak_count_map", "Detected peaks", "Peaks per zone"),
-        ("firmware_distance_map", "Firmware distance", "mm"),
-        ("firmware_confidence_map", "Firmware confidence", "Decoded SNR"),
+
+def track_peaks(positions: np.ndarray, match_bins: float) -> np.ndarray:
+    """Associate peaks in one static zone by bin proximity and return frame-aligned tracks."""
+    from scipy.optimize import linear_sum_assignment
+
+    if not np.isfinite(match_bins) or match_bins < 0:
+        raise ValueError("Peak matching tolerance must be finite and nonnegative.")
+    tracks = []
+    counts = []
+    centers = []
+    for index, frame in enumerate(positions):
+        detections = np.sort(frame[np.isfinite(frame)])
+        if not detections.size:
+            continue
+        matched = np.full(detections.size, -1, dtype=int)
+        if centers:
+            differences = np.abs(detections[:, None] - np.asarray(centers))
+            cost = np.where(differences <= match_bins, differences / max(1, match_bins), np.inf)
+            # Dummy assignments permit unmatched detections while favoring more valid matches.
+            unmatched = np.full((detections.size, detections.size), detections.size + 1.0)
+            detection_ids, track_ids = linear_sum_assignment(np.concatenate((cost, unmatched), axis=1))
+            accepted = track_ids < len(tracks)
+            matched[detection_ids[accepted]] = track_ids[accepted]
+        for peak, track in zip(detections, matched):
+            if track < 0:
+                track = len(tracks)
+                tracks.append(np.full(len(positions), np.nan, dtype=np.float32))
+                counts.append(0)
+                centers.append(float(peak))
+            tracks[track][index] = peak
+            counts[track] += 1
+            centers[track] += (float(peak) - centers[track]) / counts[track]
+    if not tracks:
+        return np.empty((len(positions), 0), dtype=np.float32)
+    order = sorted(range(len(tracks)), key=lambda track: (-counts[track], centers[track]))
+    return np.column_stack([tracks[track] for track in order])
+
+
+def summarize_series(maps: dict, *, match_bins: float) -> dict:
+    """Summarize a static sequence using all saved frames and independent firmware slots."""
+    positions = maps["peak_position_map"]
+    _, rows, columns, slots = positions.shape
+    track_bins = np.full((rows, columns, slots), np.nan, dtype=np.float32)
+    track_rates = np.zeros_like(track_bins)
+    for row, col in np.ndindex(rows, columns):
+        tracks = track_peaks(positions[:, row, col], match_bins)[:, :slots]
+        retained = tracks.shape[1]
+        if retained:
+            track_bins[row, col, :retained] = np.nanmedian(tracks, axis=0)
+            track_rates[row, col, :retained] = np.isfinite(tracks).mean(axis=0)
+
+    distances = maps["firmware_distance_map"]
+    valid = np.isfinite(distances)
+    sample_count = valid.sum(axis=0)
+    totals = np.nansum(distances, axis=0, dtype=np.float64)
+    mean = np.divide(totals, sample_count, out=np.full(totals.shape, np.nan), where=sample_count > 0)
+    squared = np.nansum((distances - mean) ** 2, axis=0)
+    variance = np.divide(squared, sample_count - 1, out=np.full(totals.shape, np.nan), where=sample_count > 1)
+    gaps = closest_peak_gap(positions)
+    median_gap = np.ma.median(np.ma.masked_invalid(gaps), axis=0).filled(np.nan)
+    width_ps = maps["bin_width_ps"]
+    time_bin_ns = width_ps / 1000 if np.isfinite(width_ps) and width_ps > 0 else np.nan
+    return {
+        "track_median_bins": track_bins,
+        "track_detection_rate": track_rates,
+        "multi_peak_rate": (maps["peak_count_map"] >= 2).mean(axis=0),
+        "gap_rate": np.isfinite(gaps).mean(axis=0),
+        "median_gap_bins": median_gap,
+        "median_gap_ns": median_gap * time_bin_ns,
+        "distance_median_mm": np.ma.median(np.ma.masked_invalid(distances), axis=0).filled(np.nan),
+        "distance_sd_mm": np.sqrt(variance),
+        "distance_valid_rate": valid.mean(axis=0),
+    }
+
+
+@dataclass(frozen=True)
+class HistogramTrace:
+    """One capture and zone reduced to a single curve with peak features."""
+
+    label: str
+    path: Path
+    zone: tuple[int, int]
+    mode: str
+    frame_count: int
+    frame_index: int | None
+    histogram_key: str
+    bin_width_ps: float
+    zero_bin: float
+    counts: NDArray[np.float64]
+    peak_bins: NDArray[np.int64]
+    peak_amplitude: NDArray[np.float32]
+    peak_snr: NDArray[np.float32]
+    peak_fwhm: NDArray[np.float32]
+
+    @property
+    def frame_label(self) -> str:
+        return f"frame {self.frame_index}" if self.frame_index is not None else f"median of {self.frame_count} frames"
+
+
+@dataclass(frozen=True)
+class ComparisonAxis:
+    coordinates: tuple[NDArray[np.float64], ...]
+    label: str
+    unit: str
+    notes: tuple[str, ...] = ()
+
+
+def build_histogram_trace(path: Path, label: str, zone: tuple[int, int], *, frame: int | None = None,
+                          raw: bool = False, zero_bin: float | None = None,
+                          max_peaks: int = DEFAULT_MAX_PEAKS, min_snr: float = DEFAULT_MIN_SNR,
+                          min_prominence: float = DEFAULT_MIN_PROMINENCE) -> HistogramTrace:
+    """Analyze one saved frame or the per-bin median of the full capture."""
+    data = load_zone_histogram(path, zone, raw=raw)
+    frames = len(data.counts)
+    if frame is None:
+        selected = data.counts
+    else:
+        if not -frames <= frame < frames:
+            raise ValueError(f"Frame {frame} is out of range for the {frames} saved frames in {path.name}.")
+        frame %= frames
+        selected = data.counts[frame:frame + 1]
+
+    if (not np.issubdtype(selected.dtype, np.number) or np.iscomplexobj(selected)
+            or not np.isfinite(selected).all() or np.any(selected < 0)):
+        raise ValueError(f"Expected finite nonnegative histogram counts in {path.name}.")
+    counts = np.median(selected, axis=0).astype(np.float64, copy=False)
+    features = extract_histogram_features(counts[None, None, None, :], max_peaks=max_peaks,
+                                          min_snr=min_snr, min_prominence=min_prominence)
+    positions = features["peak_position_map"][0, 0, 0]
+    valid = np.isfinite(positions)
+    return HistogramTrace(
+        label=label, path=path, zone=zone, mode=data.mode, frame_count=len(selected), frame_index=frame,
+        histogram_key=data.histogram_key, bin_width_ps=data.bin_width_ps,
+        zero_bin=data.zero_bin if zero_bin is None else zero_bin, counts=counts,
+        peak_bins=positions[valid].astype(np.int64),
+        peak_amplitude=features["peak_amplitude_map"][0, 0, 0][valid],
+        peak_snr=features["snr_map"][0, 0, 0][valid],
+        peak_fwhm=features["fwhm_map"][0, 0, 0][valid],
     )
-    figure, panels = plt.subplots(2, 4, figsize=(16, 7), layout="constrained")
-    figure.suptitle(f"TMF8829 {maps['mode']} - frame {maps['frame_indices'][-1]}")
-    colors = plt.get_cmap("viridis").with_extremes(bad="#e5e7eb")
-    for ax, (key, title, unit) in zip(panels.flat, plots):
-        grid = maps[key][-1]
-        if grid.ndim == 3:
-            grid = grid[..., 0]
-            title += " (peak 1)"
-        image = ax.imshow(np.ma.masked_invalid(grid), cmap=colors, interpolation="nearest")
-        ax.set(title=title, xlabel="Column", ylabel="Row")
-        figure.colorbar(image, ax=ax, label=unit, shrink=0.82)
-    plt.show()
+
+
+def histogram_comparison_axis(traces: list[HistogramTrace], axis: str = "auto") -> ComparisonAxis:
+    """Use bin coordinates for matching grids and per-trace time otherwise."""
+    if len(traces) < 2:
+        raise ValueError("Select at least two captures to compare.")
+    if axis not in ("auto", "bin", "ns"):
+        raise ValueError("The comparison axis must be auto, bin, or ns.")
+    widths = np.array([trace.bin_width_ps for trace in traces], dtype=np.float64)
+    known_widths = np.isfinite(widths) & (widths > 0)
+    equal_widths = known_widths.all() and np.allclose(widths, widths[0])
+    equal_shapes = len({trace.counts.size for trace in traces}) == 1
+    same_representation = len({(trace.mode, trace.histogram_key) for trace in traces}) == 1
+    equal_grid = equal_shapes and (equal_widths or (not known_widths.any() and same_representation))
+    zeros = np.array([trace.zero_bin for trace in traces], dtype=np.float64)
+    calibrated = bool(np.isfinite(zeros).all())
+    different_zeros = calibrated and not np.allclose(zeros, zeros[0])
+    indices = tuple(np.arange(trace.counts.size, dtype=np.float64) for trace in traces)
+    if axis == "bin" or (axis == "auto" and equal_grid and not (different_zeros and known_widths.all())):
+        if not equal_grid:
+            raise ValueError("The captures have different or unverified bin grids. Use ns with known bin widths.")
+        notes = []
+        if not equal_widths:
+            notes.append("Bin widths unavailable. Only the bin indices can be compared.")
+        if different_zeros:
+            notes.append("Calibrated zeros differ. Bin indices are shown without aligning the zeros.")
+        return ComparisonAxis(indices, "Bin index", "bin", tuple(notes))
+
+    if not known_widths.all():
+        missing = ", ".join(trace.label for trace, valid in zip(traces, known_widths) if not valid)
+        raise ValueError(f"Time-axis comparison requires a known bin width for each capture. Missing for {missing}.")
+    origins = zeros if calibrated else np.zeros(len(traces))
+    coordinates = tuple((bins - zero) * (width / 1000) for bins, zero, width in zip(indices, origins, widths))
+    label = "Calibrated time of flight (ns)" if calibrated else "Time on histogram axis (ns)"
+    notes = []
+    if not calibrated:
+        notes.append("Time is measured from bin 0 in every capture because at least one zero is unavailable.")
+    if not equal_widths:
+        notes.append("Bin widths differ. Raw counts are the counts per original bin.")
+    return ComparisonAxis(coordinates, label, "ns", tuple(notes))
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from scripts.histogram_analysis import main
 
     raise SystemExit(main())

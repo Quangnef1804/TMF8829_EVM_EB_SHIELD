@@ -7,10 +7,9 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 
-if __package__:
-    from .histogram_analysis import extract_histogram_features, select_histograms
-else:
-    from histogram_analysis import extract_histogram_features, select_histograms
+from .capture_io import histogram_timing, select_histograms
+from .histogram_analysis import DEFAULT_MIN_PROMINENCE, DEFAULT_MIN_SNR, extract_histogram_features
+from .transfer_analysis import capture_cadence, estimate_missing_measurements
 
 
 LIGHT_SPEED_MM_PER_PS = 0.299792458
@@ -63,63 +62,16 @@ class CaptureTiming:
     decode_ms: NDArray[np.float64]
     actual_fps: float
     missing_frames: int | None
-
-
-def _capture_cadence(data, frames: int, indices: NDArray[np.int64]):
-    interval_ms = np.full(indices.size, np.nan)
-    decode_ms = np.full(indices.size, np.nan)
-    actual_fps = np.nan
-    clock = data.get("received_monotonic_ns")
-    if clock is None:
-        clock = data.get("received_unix_ns")
-    if clock is not None and clock.shape == (frames,) and indices.size > 1:
-        stamps = clock[indices]
-        if np.issubdtype(stamps.dtype, np.integer):
-            stamps = stamps.astype(np.int64)
-        elapsed = np.diff(stamps)
-        accepted = np.isfinite(stamps[:-1]) & np.isfinite(stamps[1:]) & (elapsed > 0)
-        interval_ms[1:] = np.where(accepted, elapsed / 1e6, np.nan)
-        if accepted.all():
-            actual_fps = float(1000 * elapsed.size / interval_ms[1:].sum())
-    duration = data.get("decode_duration_ns")
-    if duration is not None and duration.shape == (frames,):
-        values = duration[indices]
-        decode_ms = np.where(np.isfinite(values) & (values >= 0), values / 1e6, np.nan)
-    return interval_ms, decode_ms, actual_fps
-
-
-def _missing_measurements(data, frames: int, rows: int, indices: NDArray[np.int64]) -> int | None:
-    """Use a complete, consistent group of sensor records as one measurement."""
-    if indices.size < 2:
-        return None
-    histograms = data.get("histogram_frame_numbers")
-    ends = data.get("result_frame_number")
-    parts = data.get("result_frame_numbers")
-    expected_parts = 1 if rows <= 16 else 2
-    if (ends is None or ends.shape != (frames,) or histograms is None
-            or histograms.ndim != 2 or histograms.shape[0] != frames or not histograms.shape[1]):
-        return None
-    if (parts is None and expected_parts != 1) or (parts is not None and parts.shape != (frames, expected_parts)):
-        return None
-    arrays = [histograms, ends] if parts is None else [histograms, ends, parts]
-    if any(not np.issubdtype(values.dtype, np.integer) for values in arrays):
-        return None
-
-    stride = histograms.shape[1] + expected_parts
-    modulus = 1 << 32
-    counters = ends[indices].astype(np.int64)
-    starts = histograms[indices, 0].astype(np.int64)
-    if np.any((counters - starts) % modulus + 1 != stride):
-        return None
-    advance = np.diff(counters) % modulus
-    if np.any((advance == 0) | (advance >= modulus // 2) | (advance % stride != 0)):
-        return None
-    return int(np.sum(advance // stride - 1))
+    peak_count: NDArray[np.uint32]
+    histogram_key: str
+    histogram_bins: int
+    serial_number: int | None
 
 
 def analyze_capture(path: Path, *, zone: tuple[int, int] = (3, 3), frame: int | None = None,
                     raw: bool = False, bin_width_ps: float | None = None, zero_bin: float | None = None,
-                    reference_mm: float | None = None) -> CaptureTiming:
+                    reference_mm: float | None = None,
+                    peak_window: tuple[int, int] | None = None) -> CaptureTiming:
     """Analyze one zone from an NPZ, using one saved frame or the full sequence."""
     with np.load(path, allow_pickle=False) as data:
         voxel, key, stored_bins = select_histograms(data, raw)
@@ -140,28 +92,127 @@ def analyze_capture(path: Path, *, zone: tuple[int, int] = (3, 3), frame: int | 
                        else distances[indices, row, col].astype(np.float64, copy=True))
         firmware_mm[~np.isfinite(firmware_mm) | (firmware_mm <= 0)] = np.nan
 
-        width = float(data.get("bin_width_ps", np.nan))
-        origin = float(data.get("zero_bin", np.nan))
-        if key == "voxel_raw":
-            factor = bins / stored_bins
-            native_width = float(data.get("raw_bin_width_ps", np.nan))
-            width = native_width if np.isfinite(native_width) and native_width > 0 else width / factor
-            # The stored zero is expressed in the exported bins. Native bins require their own calibration.
-            origin = np.nan
+        width, origin = histogram_timing(data, key, bins, stored_bins)
         if bin_width_ps is not None:
             width = bin_width_ps
         if zero_bin is not None:
             origin = zero_bin
         width = width if np.isfinite(width) and width > 0 else np.nan
         origin = origin if np.isfinite(origin) else np.nan
-        intervals, decode, fps = _capture_cadence(data, frames, indices)
-        missing = _missing_measurements(data, frames, rows, indices)
+        intervals, decode, fps = capture_cadence(data, frames, indices)
+        missing = estimate_missing_measurements(data, frames, rows, indices)
+        serial = data.get("serial_number")
+        serial_number = (int(serial) or None) if serial is not None else None
 
-    features = extract_histogram_features(histograms, max_peaks=1, min_snr=5, min_prominence=3)
+    features = extract_histogram_features(histograms, max_peaks=1, min_snr=DEFAULT_MIN_SNR,
+                                          min_prominence=DEFAULT_MIN_PROMINENCE, peak_window=peak_window)
     peak_bins = features["peak_position_map"][:, 0, 0, 0]
     fwhm = features["fwhm_map"][:, 0, 0, 0].astype(np.float64)
     offset_ns = float(bin_time_ns(origin, width))
     reference = np.nan if reference_mm is None else reference_mm
     timing = compare_timing(peak_bins, width, firmware_mm, reference_mm=reference, offset_ns=offset_ns)
     return CaptureTiming(f"{cols}x{rows}", indices, width, origin, fwhm, firmware_mm, timing,
-                         intervals, decode, fps, missing)
+                         intervals, decode, fps, missing, features["peak_count_map"][:, 0, 0],
+                         key, bins, serial_number)
+
+
+@dataclass(frozen=True)
+class OffsetComparison:
+    reference: float
+    offset: float
+    fit_count: int
+    before: NDArray[np.float64]
+    after: NDArray[np.float64]
+
+
+@dataclass(frozen=True)
+class ErrorMetrics:
+    count: int
+    mean: float
+    bias: float
+    mae: float
+    rmse: float
+    sd: float
+    p95_absolute_error: float
+
+
+@dataclass(frozen=True)
+class CalibrationEvaluation:
+    calibration: CaptureTiming
+    validation: CaptureTiming
+    firmware: OffsetComparison
+    histogram: OffsetComparison
+    histogram_issue: str | None
+
+
+def error_metrics(values: NDArray[np.float64], reference: float) -> ErrorMetrics:
+    """Summarize measurements and their signed residuals in the original units."""
+    valid = values[np.isfinite(values)]
+    if not valid.size:
+        return ErrorMetrics(0, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan)
+    errors = valid - reference
+    absolute = np.abs(errors)
+    sd = float(errors.std(ddof=1)) if errors.size > 1 else np.nan
+    return ErrorMetrics(int(valid.size), float(valid.mean()), float(errors.mean()), float(absolute.mean()),
+                        float(np.sqrt(np.mean(errors ** 2))), sd, float(np.percentile(absolute, 95)))
+
+
+def _compare_offsets(fit_values, fit_reference, validation_values, reference, *, baseline_offset=0.0):
+    residuals = fit_values[np.isfinite(fit_values)] - fit_reference
+    offset = float(np.median(residuals)) if residuals.size else np.nan
+    return OffsetComparison(reference, offset, int(residuals.size), validation_values - baseline_offset,
+                            validation_values - offset)
+
+
+def _select_firmware_return(capture: CaptureTiming, slot: int | None) -> NDArray[np.float64]:
+    distances = capture.firmware_mm
+    slots = distances.shape[1]
+    if slots == 0:
+        return np.full(len(capture.frame_indices), np.nan)
+    if slot is not None:
+        if not 1 <= slot <= slots:
+            raise ValueError(f"Firmware return {slot} is outside the {slots} saved slots.")
+        return distances[:, slot - 1]
+
+    valid = np.isfinite(distances)
+    return np.where(valid.sum(axis=1) == 1, np.nansum(distances, axis=1), np.nan)
+
+
+def evaluate_calibration(calibration_path: Path, validation_path: Path, *, calibration_mm: float,
+                         reference_mm: float, zone: tuple[int, int] = (3, 3), frame: int | None = None,
+                         raw: bool = False, bin_width_ps: float | None = None, zero_bin: float | None = None,
+                         firmware_return: int | None = None, calibration_peak_window: tuple[int, int] | None = None,
+                         peak_window: tuple[int, int] | None = None) -> CalibrationEvaluation:
+    """Fit one offset per signal from a reference capture and score a separate capture."""
+    if not all(np.isfinite(value) and value > 0 for value in (calibration_mm, reference_mm)):
+        raise ValueError("Calibration and validation reference distances must be positive and finite.")
+    if calibration_path.samefile(validation_path):
+        raise ValueError("Use separate calibration and validation captures.")
+    calibration = analyze_capture(calibration_path, zone=zone, raw=raw, bin_width_ps=bin_width_ps,
+                                  peak_window=calibration_peak_window, reference_mm=calibration_mm)
+    validation = analyze_capture(validation_path, zone=zone, frame=frame, raw=raw, bin_width_ps=bin_width_ps,
+                                 zero_bin=zero_bin, peak_window=peak_window, reference_mm=reference_mm)
+    if calibration.mode != validation.mode:
+        raise ValueError(f"Calibration and validation require the same mode ({calibration.mode} vs {validation.mode}).")
+    if (calibration.serial_number is not None and validation.serial_number is not None
+            and calibration.serial_number != validation.serial_number):
+        raise ValueError("Calibration and validation require captures from the same sensor.")
+
+    firmware = _compare_offsets(_select_firmware_return(calibration, firmware_return), calibration_mm,
+                                _select_firmware_return(validation, firmware_return), reference_mm)
+    fit_peaks = np.where(calibration.peak_count == 1, calibration.timing.peak_axis_ns, np.nan)
+    validation_peaks = np.where(validation.peak_count == 1, validation.timing.peak_axis_ns, np.nan)
+    histogram_issue = None
+    if not np.isfinite([calibration.bin_width_ps, validation.bin_width_ps]).all():
+        histogram_issue = "Bin width is missing. Supply --bin-width-ps if the width is known for both captures."
+    elif ((calibration.histogram_key, calibration.histogram_bins) != (validation.histogram_key, validation.histogram_bins)
+          or not np.isclose(calibration.bin_width_ps, validation.bin_width_ps)):
+        histogram_issue = "The captures use different histogram axes. Use matching bin layouts and widths."
+    if histogram_issue is not None:
+        fit_peaks = np.full_like(fit_peaks, np.nan)
+
+    baseline_offset = (float(bin_time_ns(validation.zero_bin, validation.bin_width_ps))
+                       if np.isfinite(validation.zero_bin) else 0.0)
+    histogram = _compare_offsets(fit_peaks, calibration.timing.theoretical_tof_ns, validation_peaks,
+                                 validation.timing.theoretical_tof_ns, baseline_offset=baseline_offset)
+    return CalibrationEvaluation(calibration, validation, firmware, histogram, histogram_issue)
