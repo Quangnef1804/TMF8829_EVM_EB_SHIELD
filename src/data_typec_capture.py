@@ -23,7 +23,9 @@ from src.temporal_analysis import LIGHT_SPEED_MM_PER_PS
 MODES = {"8x8": 256, "16x16": 64, "32x32": 64, "48x32": 64}
 DEFAULT_DRIVER = PROJECT_ROOT / "drivers" / "tmf8829_driver_python"
 PEAK_COUNT = 2
-BASE_BIN_PS = 200
+# Nominal widths in ps for BIN_SHIFT codes 0 through 3 (DS001140, Table 68).
+# https://look.ams-osram.com/m/4215c1ea1a30e283/original/TMF8829-Time-of-flight-sensor.pdf#page=67
+NOMINAL_BIN_WIDTHS_PS = (200, 400, 800, 1600)
 
 
 def load_driver(driver_dir):
@@ -70,7 +72,7 @@ def configure_sensor(app, mode, period_ms, iterations, app_regs, config_regs, *,
     ref_bin_reg = config_regs.TMF8829_REF_BIN_SHIFT
     bin_shift = config[bin_reg.addr - config_start] & bin_reg._bin_shift.mask
     ref_bin_shift = config[ref_bin_reg.addr - config_start] & ref_bin_reg._ref_bin_shift.mask
-    return BASE_BIN_PS * (1 << bin_shift), BASE_BIN_PS * (1 << ref_bin_shift)
+    return NOMINAL_BIN_WIDTHS_PS[bin_shift], NOMINAL_BIN_WIDTHS_PS[ref_bin_shift]
 
 
 def decode_measurement(app, header_type, mode_mask, results, histograms, mode, *,
@@ -86,11 +88,16 @@ def decode_measurement(app, header_type, mode_mask, results, histograms, mode, *
     offset = app.PRE_HEADER_SIZE
     histogram_headers = [header_type.from_buffer_copy(frame, offset) for frame in histograms]
     result_headers = [header_type.from_buffer_copy(frame, offset) for frame in results]
+    result_sub_indices = [
+        (header.layout & app.RESULT_FRAME_SUBIDX_MASK) >> app.RESULT_FRAME_SUBIDX_SHIFT
+        for header in result_headers
+    ]
+    expected_sub_indices = list(range(expected_results))
+    records_error = ""
     if (any((header.id & mode_mask) != fp_mode for header in histogram_headers + result_headers)
             or [header.layout for header in histogram_headers] != list(range(expected_histograms))
-            or [(header.layout & app.RESULT_FRAME_SUBIDX_MASK) >> app.RESULT_FRAME_SUBIDX_SHIFT
-                for header in result_headers] != list(range(expected_results))):
-        raise ValueError("Measurement contains unexpected modes or sub-frame indices.")
+            or result_sub_indices != expected_sub_indices):
+        records_error = "Measurement contains unexpected modes or sub-frame indices."
 
     # Each group of histogram records arrives before its corresponding result record.
     histograms_per_result = expected_histograms // expected_results
@@ -100,8 +107,23 @@ def decode_measurement(app, header_type, mode_mask, results, histograms, mode, *
         group = histogram_headers[start:start + histograms_per_result]
         ordered_numbers.extend(item.fNumber for item in group)
         ordered_numbers.append(header.fNumber)
-    if any((first + 1) % (1 << 32) != second for first, second in zip(ordered_numbers, ordered_numbers[1:])):
-        raise ValueError(f"Measurement records are misaligned: frame numbers {ordered_numbers}.")
+    if not records_error and any(
+        (first + 1) % (1 << 32) != second for first, second in zip(ordered_numbers, ordered_numbers[1:])
+    ):
+        records_error = f"Measurement records are misaligned: frame numbers {ordered_numbers}."
+
+    if records_error:
+        if mode == "48x32" and not include_histograms:
+            record_details = [
+                f"  Expected mode={fp_mode:#04x}, sub-frame indices={expected_sub_indices}."
+            ]
+            for position, (header, sub_index) in enumerate(zip(result_headers, result_sub_indices), start=1):
+                record_details.append(
+                    f"  Rejected result {position}: mode={header.id & mode_mask:#04x}, "
+                    f"sub-frame index={sub_index}, frame counter={header.fNumber}."
+                )
+            records_error += "\n" + "\n".join(record_details)
+        raise ValueError(records_error)
 
     pixels = app.getFullPixelResult(results, toMM=True, deleteNone=False)
     if len(pixels) != rows or any(len(row) != columns for row in pixels):
@@ -155,7 +177,7 @@ def close_safely(operation):
         print(f"Cleanup warning ({operation.__name__}): {error}", file=sys.stderr)
 
 
-def capture(args, output_path):
+def capture(args, output_path, *, show_progress: bool = True):
     include_histograms = args.data == "histogram"
     print("[1/5] Connecting to the EVM shield via USB/SPI...", flush=True)
     app, firmware, header, mode_mask, app_regs, config_regs = load_driver(args.driver_dir)
@@ -174,9 +196,11 @@ def capture(args, output_path):
         period_ms = args.period_ms if args.period_ms is not None else (300 if grid_shape(args.mode)[0] <= 16 else 3000)
         bin_ps, ref_bin_ps = configure_sensor(app, args.mode, period_ms, args.iterations, app_regs, config_regs,
                                               include_histograms=include_histograms)
+        print(f"  Serial {serial_number:#010x}, firmware {'.'.join(map(str, version[1:]))} | {args.data}.", flush=True)
         if include_histograms:
             factor = app.binsPerHistograms(app.cfg_fpMode) // MODES[args.mode]
-        print(f"  Serial {serial_number:#010x}, firmware {'.'.join(map(str, version[1:]))} | {args.data}.", flush=True)
+            stored_bin_ps = bin_ps * factor
+            print(f"  Nominal histogram bin width: {stored_bin_ps} ps (sensor bins: {bin_ps} ps).", flush=True)
 
         print(f"[3/5] Capturing {args.frames} complete measurement(s)...", flush=True)
         cleanup.callback(close_safely, app.stopMeasure)
@@ -204,7 +228,7 @@ def capture(args, output_path):
             frame["histogram_bytes"] = np.int64(sum(map(len, histograms)))
             frame["reference_bytes"] = np.int64(sum(map(len, reference)))
             captures.append(frame)
-            if not args.transfer_report:
+            if show_progress:
                 print(f"  Frame {index + 1}/{args.frames}, result #{frame['result_frame_number']}", flush=True)
 
     fields = {key: np.stack([item[key] for item in captures]) for key in captures[0]}
@@ -212,7 +236,7 @@ def capture(args, output_path):
                   period_ms=period_ms, iterations=args.iterations, objects=PEAK_COUNT, requested_frames=args.frames,
                   capture_error=capture_error)
     if include_histograms:
-        fields.update(bin_width_ps=bin_ps * factor, bin_width_mm=bin_ps * factor * LIGHT_SPEED_MM_PER_PS / 2,
+        fields.update(bin_width_ps=stored_bin_ps, bin_width_mm=stored_bin_ps * LIGHT_SPEED_MM_PER_PS / 2,
                       raw_bin_width_ps=bin_ps, bin_merge_factor=factor, reference_bin_width_ps=ref_bin_ps,
                       zero_bin=np.nan if args.zero_bin is None else args.zero_bin)
     print(f"[4/5] Saving {output_path}...", flush=True)

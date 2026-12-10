@@ -67,7 +67,7 @@ Matching bin grids use bin indices. For different grids, the plot uses each capt
 .\.venv\Scripts\python.exe -m scripts.temporal_analysis --input capture.npz --zone 3 3 --frame 0
 ```
 
-By default, the report summarizes all frames. Add `--per-frame` to list each one. Add `--temporal` to either capture command to print the report after saving.
+By default, the report summarizes all frames. Add `--per-frame` to list each one. Add `--temporal` to either histogram capture command to print the report after saving. USB-C capture also accepts `--transfer-report --temporal` to show both reports.
 
 - **Time of flight (ToF):** shows peak time on the histogram axis and equivalent round-trip time for each firmware return. Use a known `--zero-bin` for calibrated histogram ToF and an optional `--reference-mm` to compare with a measured distance.
 - **Temporal resolution:** shows bin width, nominal range spacing, and full width at half maximum (FWHM). Supply `--bin-width-ps` when the capture lacks a known bin width.
@@ -91,13 +91,13 @@ The report learns median offsets from the calibration capture and scores the sam
 Start with a shared period and iteration setting for the four runs below. The capture uses two reported target slots in every run.
 
 ```powershell
-.\.venv\Scripts\python.exe -m scripts.capture --mode 8x8  --data distance  --frames 20 --period-ms 1000 --iterations 500 --transfer-report --output e03_8x8_distance_1000ms.npz
-.\.venv\Scripts\python.exe -m scripts.capture --mode 8x8  --data histogram --frames 20 --period-ms 1000 --iterations 500 --transfer-report --output e03_8x8_histogram_1000ms.npz
-.\.venv\Scripts\python.exe -m scripts.capture --mode 48x32 --data distance  --frames 20 --period-ms 1000 --iterations 500 --transfer-report --output e03_48x32_distance_1000ms.npz
-.\.venv\Scripts\python.exe -m scripts.capture --mode 48x32 --data histogram --frames 20 --period-ms 1000 --iterations 500 --transfer-report --output e03_48x32_histogram_1000ms.npz
+.\.venv\Scripts\python.exe -m scripts.capture --mode 8x8  --data distance  --frames 20 --period-ms 1000 --iterations 500 --transfer-report --no-progress --output e03_8x8_distance_1000ms.npz
+.\.venv\Scripts\python.exe -m scripts.capture --mode 8x8  --data histogram --frames 20 --period-ms 1000 --iterations 500 --transfer-report --no-progress --output e03_8x8_histogram_1000ms.npz
+.\.venv\Scripts\python.exe -m scripts.capture --mode 48x32 --data distance  --frames 20 --period-ms 1000 --iterations 500 --transfer-report --no-progress --output e03_48x32_distance_1000ms.npz
+.\.venv\Scripts\python.exe -m scripts.capture --mode 48x32 --data histogram --frames 20 --period-ms 1000 --iterations 500 --transfer-report --no-progress --output e03_48x32_histogram_1000ms.npz
 ```
 
-`--data distance` disables histogram output on the sensor. `--data histogram` includes both distances and histograms and is the default. `--transfer-report` suppresses per-frame logs and plots. Decrease `--period-ms` across repeated runs and give each file a distinct name.
+`--data distance` disables histogram output on the sensor. `--data histogram` includes both distances and histograms and is the default. Frame progress is printed by default, including with `--transfer-report`. Use `--no-progress` to remove per-frame logging for transfer benchmarks. `--transfer-report` prints transfer statistics without opening a plot. Decrease `--period-ms` across repeated runs and give each file a distinct name.
 
 The report counts driver record bytes per complete measurement and shows received bytes/s, actual host FPS, frame interval, decode time, and estimated gaps between complete measurements when counters permit. Record sizes include driver-returned frame headers and footers. The received rate measures complete records delivered to Python. An interrupted benchmark saves measurements completed before a read or decode error and reports why the run stopped. To view a saved report, use `-m scripts.capture --input CAPTURE.npz --transfer-report`.
 

@@ -57,7 +57,9 @@ def main():
     parser.add_argument("--data", choices=("distance", "histogram"), default="histogram",
                         help="Read distance results only or include histograms (default)")
     parser.add_argument("--transfer-report", action="store_true",
-                        help="Print transfer statistics with no per-frame logging or plot")
+                        help="Print transfer statistics after capture")
+    parser.add_argument("--no-progress", action="store_true",
+                        help="Suppress per-frame capture progress for transfer benchmarks")
     parser.add_argument("--frames", type=int, default=1, help="Number of complete measurements to save")
     parser.add_argument("--period-ms", type=int, help="Measurement period (default: 300 ms, 3000 ms for 32x32 and 48x32)")
     parser.add_argument("--iterations", type=int, default=500, help="Firmware iteration setting in kilopulses")
@@ -85,7 +87,7 @@ def main():
             parser.error("--timeout must be positive and finite")
         rows, columns = grid_shape(args.mode)
         row, col = args.zone
-        if not args.transfer_report and args.data == "histogram" and (
+        if args.data == "histogram" and (args.temporal or not args.transfer_report) and (
             not (0 <= row < rows and 0 <= col < columns)
             or (args.frame is not None and not -args.frames <= args.frame < args.frames)
         ):
@@ -97,12 +99,17 @@ def main():
             with np.load(path, allow_pickle=False) as data:
                 distance_only = str(data.get("data_kind", "")) == "distance"
         else:
-            path = capture(args, daily_output_dir() / filename.name)
+            path = capture(args, daily_output_dir() / filename.name, show_progress=not args.no_progress)
             distance_only = args.data == "distance"
+
+        capture_complete = True
         if args.transfer_report or distance_only:
-            return 0 if print_transfer(path) else 1
+            capture_complete = print_transfer(path)
+            if distance_only or not args.temporal:
+                return 0 if capture_complete else 1
         if args.temporal:
-            print("[5/5] Analyzing capture timing...", flush=True)
+            print("\nAnalyzing capture timing..." if args.transfer_report else "[5/5] Analyzing capture timing...",
+                  flush=True)
             print_temporal(path, frame=args.frame, zone=args.zone, zero_bin=args.zero_bin)
         else:
             print("[5/5] Inspecting the saved histogram...", flush=True)
@@ -114,7 +121,7 @@ def main():
     except Exception as error:
         print(f"TMF8829: {error}", file=sys.stderr)
         return 1
-    return 0
+    return 0 if capture_complete else 1
 
 
 if __name__ == "__main__":
