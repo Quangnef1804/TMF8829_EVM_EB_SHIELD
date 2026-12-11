@@ -14,10 +14,12 @@ from src.temporal_analysis import (
     LIGHT_SPEED_MM_PER_PS,
     OffsetComparison,
     analyze_capture,
-    bin_time_ns,
     error_metrics,
     evaluate_calibration,
 )
+
+
+PS_PER_NS = 1000
 
 
 def measurement(value, unit="", digits=3):
@@ -33,6 +35,14 @@ def average(values, unit=""):
     return mean + spread
 
 
+def measurement_ps(value_ns):
+    return measurement(value_ns * PS_PER_NS, " ps")
+
+
+def average_ps(values_ns):
+    return average(values_ns * PS_PER_NS, " ps")
+
+
 def print_temporal(path, *, zone=(3, 3), frame=None, per_frame=False, raw=False,
                    bin_width_ps=None, zero_bin=None, reference_mm=None, peak_window=None):
     report = analyze_capture(path, zone=zone, frame=frame, raw=raw, bin_width_ps=bin_width_ps,
@@ -40,50 +50,50 @@ def print_temporal(path, *, zone=(3, 3), frame=None, per_frame=False, raw=False,
     timing = report.timing
     frames = len(report.frame_indices)
     bin_range_mm = report.bin_width_ps * LIGHT_SPEED_MM_PER_PS / 2
-    fwhm_ns = bin_time_ns(report.fwhm_bins, report.bin_width_ps)
+    fwhm_ps = report.fwhm_bins * report.bin_width_ps
 
     print(f"TMF8829 temporal analysis | {report.mode} | zone [{zone[0]}, {zone[1]}]")
     print(f"Capture: {path}")
     print(f"Frames analyzed: {frames}")
-    print(f"Histogram bin width: {measurement(report.bin_width_ps, ' ps')}")
+    print(f"Histogram bin width: {measurement(report.bin_width_ps, ' ps/bin')}")
     print(f"Nominal range spacing per bin: {measurement(bin_range_mm, ' mm')}")
     print(f"Histogram zero bin: {measurement(report.zero_bin)}")
     if reference_mm is not None:
-        print(f"Theoretical round-trip ToF: {measurement(timing.theoretical_tof_ns, ' ns')}")
+        print(f"Theoretical round-trip ToF: {measurement_ps(timing.theoretical_tof_ns)}")
 
     if frames > 1 and not per_frame:
         print("\nHistogram peaks across frames")
         print(f"  Detected frames: {np.isfinite(timing.peak_bin).sum()}/{frames}")
         print(f"  Peak position: {average(timing.peak_bin, ' bins')}")
-        print(f"  Peak time on bin axis: {average(timing.peak_axis_ns, ' ns')}")
-        print(f"  Calibrated histogram ToF: {average(timing.histogram_tof_ns, ' ns')}")
-        print(f"  Peak FWHM: {average(report.fwhm_bins, ' bins')} / {average(fwhm_ns, ' ns')}")
+        print(f"  Peak time on bin axis: {average_ps(timing.peak_axis_ns)}")
+        print(f"  Calibrated histogram ToF: {average_ps(timing.histogram_tof_ns)}")
+        print(f"  Peak FWHM: {average(report.fwhm_bins, ' bins')} / {average(fwhm_ps, ' ps')}")
         if reference_mm is not None:
-            print(f"  Histogram ToF error: {average(timing.histogram_error_ns, ' ns')}")
+            print(f"  Histogram ToF error: {average_ps(timing.histogram_error_ns)}")
         print("\nFirmware returns across frames")
         for slot, distances in enumerate(report.firmware_mm.T, start=1):
             print(f"  Peak {slot}: {np.isfinite(distances).sum()}/{frames} frames"
                   f" | distance {average(distances, ' mm')}"
-                  f" | equivalent ToF {average(timing.firmware_tof_ns[:, slot - 1], ' ns')}")
+                  f" | equivalent ToF {average_ps(timing.firmware_tof_ns[:, slot - 1])}")
             if reference_mm is not None:
-                print(f"    ToF error: {average(timing.firmware_error_ns[:, slot - 1], ' ns')}")
+                print(f"    ToF error: {average_ps(timing.firmware_error_ns[:, slot - 1])}")
         if report.firmware_mm.shape[1] == 0:
             print("  n/a")
     else:
         for index, saved_frame in enumerate(report.frame_indices):
             print(f"\nFrame {saved_frame}")
             print(f"  Histogram peak: {measurement(timing.peak_bin[index], ' bin', 0)}"
-                  f" | axis time {measurement(timing.peak_axis_ns[index], ' ns')}"
-                  f" | calibrated ToF {measurement(timing.histogram_tof_ns[index], ' ns')}")
+                  f" | axis time {measurement_ps(timing.peak_axis_ns[index])}"
+                  f" | calibrated ToF {measurement_ps(timing.histogram_tof_ns[index])}")
             print(f"  Peak FWHM: {measurement(report.fwhm_bins[index], ' bins')}"
-                  f" / {measurement(fwhm_ns[index], ' ns')}")
+                  f" / {measurement(fwhm_ps[index], ' ps')}")
             if reference_mm is not None:
-                print(f"  Histogram ToF error: {measurement(timing.histogram_error_ns[index], ' ns')}")
+                print(f"  Histogram ToF error: {measurement_ps(timing.histogram_error_ns[index])}")
             for slot, distance in enumerate(report.firmware_mm[index], start=1):
-                error = (f" | ToF error {measurement(timing.firmware_error_ns[index, slot - 1], ' ns')}"
+                error = (f" | ToF error {measurement_ps(timing.firmware_error_ns[index, slot - 1])}"
                          if reference_mm is not None else "")
                 print(f"  Firmware peak {slot}: {measurement(distance, ' mm', 2)}"
-                      f" | equivalent ToF {measurement(timing.firmware_tof_ns[index, slot - 1], ' ns')}{error}")
+                      f" | equivalent ToF {measurement_ps(timing.firmware_tof_ns[index, slot - 1])}{error}")
             if report.firmware_mm.shape[1] == 0:
                 print("  Firmware returns: n/a")
             if per_frame and frames > 1:
@@ -104,12 +114,12 @@ def print_temporal(path, *, zone=(3, 3), frame=None, per_frame=False, raw=False,
         print("Frame rate, frame intervals, and missing measurements require at least two analyzed frames.")
 
 
-def _print_comparison(title: str, result: OffsetComparison, unit: str, calibration_frames: int):
+def _print_comparison(title: str, result: OffsetComparison, unit: str, calibration_frames: int, *, scale=1):
     before = error_metrics(result.before, result.reference)
     after = error_metrics(result.after, result.reference)
     frames = result.before.size
     print(f"\n{title}")
-    print(f"  Offset learned: {measurement(result.offset, ' ' + unit)}"
+    print(f"  Offset learned: {measurement(result.offset * scale, ' ' + unit)}"
           f" | calibration frames used: {result.fit_count}/{calibration_frames}")
     print(f"  {'Metric':25} {'Before':>12} {'After':>12}")
     print(f"  {'Frames used':25} {f'{before.count}/{frames}':>12} {f'{after.count}/{frames}':>12}")
@@ -122,7 +132,7 @@ def _print_comparison(title: str, result: OffsetComparison, unit: str, calibrati
         ("95th pct absolute error", before.p95_absolute_error, after.p95_absolute_error),
     )
     for name, raw, corrected in metrics:
-        print(f"  {f'{name} ({unit})':25} {measurement(raw):>12} {measurement(corrected):>12}")
+        print(f"  {f'{name} ({unit})':25} {measurement(raw * scale):>12} {measurement(corrected * scale):>12}")
 
 
 def print_calibration(calibration_path, validation_path, *, calibration_mm, reference_mm, zone, frame,
@@ -136,7 +146,7 @@ def print_calibration(calibration_path, validation_path, *, calibration_mm, refe
     print(f"TMF8829 calibration evaluation | {validation.mode} | zone [{zone[0]}, {zone[1]}]")
     print(f"Calibration: {calibration_path.resolve()} | reference {calibration_mm:g} mm")
     print(f"Validation:  {validation_path.resolve()} | reference {reference_mm:g} mm")
-    print(f"Validation theoretical round-trip ToF: {measurement(result.histogram.reference, ' ns')}")
+    print(f"Validation theoretical round-trip ToF: {measurement_ps(result.histogram.reference)}")
     print(f"Firmware selection: {'one valid return per frame' if firmware_return is None else f'return {firmware_return}'}")
     _print_comparison("Firmware distance", result.firmware, "mm", calibration.frame_indices.size)
     if not result.firmware.fit_count:
@@ -144,14 +154,14 @@ def print_calibration(calibration_path, validation_path, *, calibration_mm, refe
 
     baseline = ("saved or supplied histogram zero" if np.isfinite(validation.zero_bin) else
                 "bin 0 histogram axis (an uncalibrated time reference)")
-    _print_comparison("Histogram timing", result.histogram, "ns", calibration.frame_indices.size)
+    _print_comparison("Histogram timing", result.histogram, "ps", calibration.frame_indices.size, scale=PS_PER_NS)
     print(f"  Before uses the {baseline}.")
     if result.histogram_issue:
         print(f"  Histogram correction unavailable. {result.histogram_issue}")
     elif not result.histogram.fit_count:
         print("  Histogram correction unavailable. No unambiguous calibration peak with the current selection.")
     else:
-        learned_zero = result.histogram.offset * 1000 / validation.bin_width_ps
+        learned_zero = result.histogram.offset * PS_PER_NS / validation.bin_width_ps
         print(f"  After uses the learned zero at bin {measurement(learned_zero)}.")
 
     if firmware_return is None:
@@ -164,12 +174,12 @@ def print_calibration(calibration_path, validation_path, *, calibration_mm, refe
     if per_frame or frame is not None:
         print("\nSigned errors per validation frame")
         print(f"  {'Frame':>6} {'Distance before (mm)':>20} {'Distance after (mm)':>20}"
-              f" {'Timing before (ns)':>19} {'Timing after (ns)':>18}")
+              f" {'Timing before (ps)':>19} {'Timing after (ps)':>18}")
         for index, saved_frame in enumerate(validation.frame_indices):
             firmware_before = measurement(result.firmware.before[index] - result.firmware.reference)
             firmware_after = measurement(result.firmware.after[index] - result.firmware.reference)
-            histogram_before = measurement(result.histogram.before[index] - result.histogram.reference)
-            histogram_after = measurement(result.histogram.after[index] - result.histogram.reference)
+            histogram_before = measurement((result.histogram.before[index] - result.histogram.reference) * PS_PER_NS)
+            histogram_after = measurement((result.histogram.after[index] - result.histogram.reference) * PS_PER_NS)
             print(f"  {saved_frame:>6} {firmware_before:>20} {firmware_after:>20}"
                   f" {histogram_before:>19} {histogram_after:>18}")
 

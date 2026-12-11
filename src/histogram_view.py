@@ -11,6 +11,7 @@ from .histogram_analysis import (
     DEFAULT_MIN_SNR,
     closest_peak_gap,
     extract_histogram_features,
+    measure_fwhm,
 )
 
 
@@ -28,15 +29,15 @@ def inspect_npz(path, *, frame=-1, zone=(3, 3), zero_bin=None, no_plot=False, ra
     if not -len(histograms) <= frame < len(histograms):
         raise ValueError(f"Frame {frame} is out of range for {len(histograms)} saved frames.")
     has_distance_width = np.isfinite(bin_width_mm) and bin_width_mm > 0
+    bin_width_ps = width_ps if np.isfinite(width_ps) and width_ps > 0 else None
+    if np.isfinite(zero_bin) and bin_width_ps is None and not has_distance_width:
+        raise ValueError("A known bin width is required to use the supplied zero bin.")
+    if bin_width_ps is not None:
+        print(f"  Histogram bin width: {bin_width_ps:g} ps/bin", flush=True)
     if play_fps is not None:
-        time_bin_ns = width_ps / 1000 if np.isfinite(width_ps) and width_ps > 0 else None
-        if np.isfinite(zero_bin) and time_bin_ns is None and not has_distance_width:
-            raise ValueError("A known bin width is required to use the supplied zero bin.")
         playback_peaks(histograms, distances, zone, bin_width_mm, zero_bin, frame % len(histograms), play_fps,
-                       time_bin_ns=time_bin_ns, max_peaks=max_peaks, min_snr=min_snr, min_prominence=min_prominence)
+                       bin_width_ps=bin_width_ps, max_peaks=max_peaks, min_snr=min_snr, min_prominence=min_prominence)
         return
-    if np.isfinite(zero_bin) and not has_distance_width:
-        raise ValueError("A calibrated bin width is required to show the distance axis.")
 
     histogram = histograms[frame]
     ranges = firmware_range_label(distances[frame])
@@ -45,14 +46,21 @@ def inspect_npz(path, *, frame=-1, zone=(3, 3), zero_bin=None, no_plot=False, ra
     print(ranges)
     if np.any(histogram):
         peak_bin = int(np.argmax(histogram))
-        print("Peak: " + describe_histogram_bin(peak_bin, histogram[peak_bin], bin_width_mm, zero_bin))
+        peak = describe_histogram_bin(peak_bin, histogram[peak_bin], bin_width_mm, zero_bin,
+                                      bin_width_ps=bin_width_ps)
+        print(f"Peak: {peak}")
     if not no_plot:
-        plot_histogram(histogram, zone, ranges, bin_width_mm, zero_bin)
+        plot_histogram(histogram, zone, ranges, bin_width_mm, zero_bin, bin_width_ps=bin_width_ps)
 
 
-def describe_histogram_bin(bin_index, count, bin_width_mm, zero_bin):
+def describe_histogram_bin(bin_index, count, bin_width_mm, zero_bin, *, bin_width_ps=None):
     description = f"Bin {bin_index} | {count:,} counts"
-    if np.isfinite(zero_bin):
+    if bin_width_ps is not None:
+        calibrated = np.isfinite(zero_bin)
+        origin = zero_bin if calibrated else 0.0
+        label = "ToF" if calibrated else "axis time"
+        description += f" | {label} {(bin_index - origin) * bin_width_ps:.3f} ps"
+    if np.isfinite(zero_bin) and np.isfinite(bin_width_mm) and bin_width_mm > 0:
         distance_mm = (bin_index - zero_bin) * bin_width_mm
         description += f" | {distance_mm:.2f} mm"
     return description
@@ -64,7 +72,7 @@ def firmware_range_label(distances):
     return "Firmware range: " + (", ".join(peaks) if peaks else "no valid return")
 
 
-def histogram_view(ax, bin_count, zone, bin_width_mm, zero_bin, *, time_bin_ns=None, multi_peak=False):
+def histogram_view(ax, bin_count, zone, bin_width_mm, zero_bin, *, bin_width_ps=None, multi_peak=False):
     bins = np.arange(bin_count)
     line, = ax.plot(bins, np.zeros(bin_count), color="tab:blue", linewidth=1.3)
     peak_line = ax.axvline(0, color="tab:red", linestyle="--", alpha=0.65, visible=False)
@@ -81,14 +89,14 @@ def histogram_view(ax, bin_count, zone, bin_width_mm, zero_bin, *, time_bin_ns=N
     ax.grid(which="major", color="0.78", linewidth=0.8)
     ax.grid(which="minor", color="0.91", linewidth=0.5)
 
-    if time_bin_ns is not None and np.isfinite(time_bin_ns):
+    if bin_width_ps is not None and np.isfinite(bin_width_ps):
         calibrated = np.isfinite(zero_bin)
         origin = zero_bin if calibrated else 0.0
         time_axis = ax.secondary_xaxis("top", functions=(
-            lambda index: (index - origin) * time_bin_ns,
-            lambda time: time / time_bin_ns + origin,
+            lambda index: (index - origin) * bin_width_ps,
+            lambda time: time / bin_width_ps + origin,
         ))
-        time_axis.set_xlabel("Calibrated time of flight (ns)" if calibrated else "Time on histogram axis (ns)")
+        time_axis.set_xlabel("Calibrated time of flight (ps)" if calibrated else "Time on histogram axis (ps)")
     elif np.isfinite(zero_bin):
         distance_axis = ax.secondary_xaxis("top", functions=(
             lambda index: (index - zero_bin) * bin_width_mm,
@@ -97,9 +105,7 @@ def histogram_view(ax, bin_count, zone, bin_width_mm, zero_bin, *, time_bin_ns=N
         distance_axis.set_xlabel("Estimated distance from the supplied zero bin (mm)")
 
     def bin_label(index, count):
-        if time_bin_ns is None:
-            return describe_histogram_bin(index, count, bin_width_mm, zero_bin)
-        return describe_histogram_bin(index, count, bin_width_mm, np.nan)
+        return describe_histogram_bin(index, count, bin_width_mm, zero_bin, bin_width_ps=bin_width_ps)
 
     def format_coord(x, _y):
         index = int(round(x))
@@ -140,32 +146,55 @@ def histogram_view(ax, bin_count, zone, bin_width_mm, zero_bin, *, time_bin_ns=N
             peak_note.set_position((14 if on_left else -14, -12 if below_peak else 12))
             peak_note.set_ha("left" if on_left else "right")
             peak_note.set_va("top" if below_peak else "bottom")
-            label = bin_label(peak_bin, count).replace(" | ", "\n")
-            peak_note.set_text("Peak\n" + label)
+            labels = bin_label(peak_bin, count).split(" | ")
+            if bin_width_ps is not None and np.isfinite(bin_width_ps):
+                if not np.isfinite(zero_bin):
+                    labels.pop()
+                axis_time = f"{peak_bin * bin_width_ps:,.3f}".rstrip("0").rstrip(".")
+                labels.insert(2, f"Bin-axis time: {axis_time} ps")
+            else:
+                labels.insert(2, "Bin-axis time: n/a")
+            baseline = float(np.median(histogram))
+            fwhm = (measure_fwhm(histogram, peak_bin, (float(count) + baseline) / 2, 0, bin_count - 1)
+                    if count > baseline else np.nan)
+            labels.append(f"FWHM: {fwhm:.3f} bin" if np.isfinite(fwhm) else "FWHM: n/a")
+            peak_note.set_text("\n".join(["Peak", *labels]))
+            return peak_bin
+        return None
 
     ax.format_coord = format_coord
     return update
 
 
-def plot_histogram(histogram, zone, firmware_ranges, bin_width_mm, zero_bin):
+def plot_histogram(histogram, zone, firmware_ranges, bin_width_mm, zero_bin, *, bin_width_ps=None):
     import matplotlib.pyplot as plt
+    from matplotlib.transforms import offset_copy
 
-    _, ax = plt.subplots(figsize=(10, 5), layout="constrained")
-    update = histogram_view(ax, histogram.size, zone, bin_width_mm, zero_bin)
+    figure, ax = plt.subplots(figsize=(10, 5), layout="constrained")
+    update = histogram_view(ax, histogram.size, zone, bin_width_mm, zero_bin, bin_width_ps=bin_width_ps)
     ax.set_ylim(0, max(1, float(histogram.max()) * 1.08))
-    update(histogram, firmware_ranges)
+    peak_bin = update(histogram, firmware_ranges)
+    if peak_bin and bin_width_ps is not None and np.isfinite(bin_width_ps) and bin_width_ps > 0:
+        under_axis = offset_copy(ax.get_xaxis_transform(), fig=figure, y=-36, units="points")
+        ax.annotate("", xy=(peak_bin, 0), xytext=(0, 0), xycoords=under_axis, annotation_clip=False,
+                    arrowprops=dict(arrowstyle="<->", color="tab:red", linewidth=1.1, shrinkA=0, shrinkB=0))
+        duration = f"{peak_bin * bin_width_ps:,.3f}".rstrip("0").rstrip(".")
+        ax.annotate(f"Bin 0 to bin {peak_bin}  ·  {duration} ps", xy=(0, 0), xycoords=under_axis,
+                    xytext=(0, -7), textcoords="offset points", annotation_clip=False,
+                    va="top", color="tab:red", fontsize=9)
     plt.show()
 
 
 def play_histograms(histograms, distances, zone, bin_width_mm, zero_bin, start_frame, fps, *,
-                    details=None, trend=None, title=None, time_bin_ns=None, peak_positions=None):
+                    details=None, trend=None, title=None, bin_width_ps=None, peak_positions=None):
     import matplotlib.pyplot as plt
     from matplotlib.widgets import Button, Slider
 
     last_frame = len(histograms) - 1
     if last_frame == 0 and details is None:
         print("This capture contains one frame. Opening its histogram.", flush=True)
-        plot_histogram(histograms[0], zone, firmware_range_label(distances[0]), bin_width_mm, zero_bin)
+        plot_histogram(histograms[0], zone, firmware_range_label(distances[0]), bin_width_mm, zero_bin,
+                       bin_width_ps=bin_width_ps)
         return
 
     if details is None:
@@ -188,7 +217,7 @@ def play_histograms(histograms, distances, zone, bin_width_mm, zero_bin, start_f
         if not np.isfinite(values).any():
             trend_ax.text(0.5, 0.5, "No data for this metric", transform=trend_ax.transAxes, ha="center")
         playhead = trend_ax.axvline(start_frame, color="tab:red", linewidth=1)
-    update = histogram_view(ax, histograms.shape[-1], zone, bin_width_mm, zero_bin, time_bin_ns=time_bin_ns,
+    update = histogram_view(ax, histograms.shape[-1], zone, bin_width_mm, zero_bin, bin_width_ps=bin_width_ps,
                             multi_peak=np.ndim(peak_positions) == 2)
     ax.set_ylim(0, max(1, float(histograms.max()) * 1.08))
 
@@ -252,7 +281,7 @@ def play_histograms(histograms, distances, zone, bin_width_mm, zero_bin, start_f
 
 
 def playback_peaks(histograms, distances, zone, bin_width_mm, zero_bin, start_frame, fps, *,
-                   time_bin_ns, max_peaks, min_snr, min_prominence):
+                   bin_width_ps, max_peaks, min_snr, min_prominence):
     features = extract_histogram_features(histograms[:, None, None, :], max_peaks=max_peaks,
                                           min_snr=min_snr, min_prominence=min_prominence)
     positions = features["peak_position_map"][:, 0, 0]
@@ -261,20 +290,20 @@ def playback_peaks(histograms, distances, zone, bin_width_mm, zero_bin, start_fr
 
     def details(index):
         selected = np.sort(positions[index, np.isfinite(positions[index])]).astype(int)
-        width_text = f"{time_bin_ns:g} ns/bin" if time_bin_ns is not None else "Bin width unavailable"
+        width_text = f"{bin_width_ps:g} ps/bin" if bin_width_ps is not None else "Bin width unavailable"
         lines = [f"Frame {index}  |  {width_text}", f"Detected peaks  {counts[index]} ({len(selected)} shown)", ""]
         for position in selected:
             lines.append(f"Bin {position:>3}  {histograms[index, position]:>8,} counts")
         if np.isfinite(gaps[index]):
             separation = f"{gaps[index]:g} bins"
-            if time_bin_ns is not None:
-                separation += f" / {gaps[index] * time_bin_ns:.3f} ns"
+            if bin_width_ps is not None:
+                separation += f" / {gaps[index] * bin_width_ps:.3f} ps"
             lines.extend(("", f"Closest pair  {separation}"))
         return "\n".join(lines)
 
-    trend = ("Gap (bins)", gaps) if time_bin_ns is None else ("Gap (ns)", gaps * time_bin_ns)
+    trend = ("Gap (bins)", gaps) if bin_width_ps is None else ("Gap (ps)", gaps * bin_width_ps)
     play_histograms(histograms, distances, zone, bin_width_mm, zero_bin, start_frame, fps,
-                    details=details, trend=trend, time_bin_ns=time_bin_ns,
+                    details=details, trend=trend, bin_width_ps=bin_width_ps,
                     peak_positions=positions, title="TMF8829 histogram sequence")
 
 
@@ -308,7 +337,7 @@ def plot_feature_maps(maps):
 def plot_series_maps(maps, summary):
     import matplotlib.pyplot as plt
 
-    gaps_ns = summary["median_gap_ns"]
+    gaps_ps = summary["median_gap_ps"]
     has_width = np.isfinite(maps["bin_width_ps"]) and maps["bin_width_ps"] > 0
     plots = (
         (maps["firmware_distance_map"][0, ..., 0], "First frame distance", "mm", None),
@@ -316,8 +345,8 @@ def plot_series_maps(maps, summary):
         (summary["distance_sd_mm"][..., 0], "Distance standard deviation", "mm", None),
         (summary["distance_valid_rate"][..., 0] * 100, "Valid distance frames", "%", 100),
         (summary["multi_peak_rate"] * 100, "Frames with multiple peaks", "%", 100),
-        (gaps_ns if has_width else summary["median_gap_bins"], "Median closest peak gap",
-         "ns" if has_width else "bins", None),
+        (gaps_ps if has_width else summary["median_gap_bins"], "Median closest peak gap",
+         "ps" if has_width else "bins", None),
     )
     figure, panels = plt.subplots(2, 3, figsize=(13, 7), layout="constrained")
     figure.suptitle(f"TMF8829 {maps['mode']} - {len(maps['frame_indices'])} frames | firmware slot 1")
@@ -354,12 +383,12 @@ def plot_histogram_comparison(traces: list[HistogramTrace], axis: ComparisonAxis
         if peaks.size:
             plot.scatter(x[peaks], y[peaks], color=line.get_color(), s=23, zorder=3)
             summary = f"Bin {peaks[0]}"
-            if axis.unit == "ns":
-                summary += f" · {x[peaks[0]]:.3f} ns"
+            if axis.unit != "bin":
+                summary += f" · {x[peaks[0]]:.3f} {axis.unit}"
             width = trace.peak_fwhm[0]
             fwhm = f"{width:.2f} bins" if np.isfinite(width) else "n/a"
-            if axis.unit == "ns" and np.isfinite(width):
-                fwhm += f" ({width * trace.bin_width_ps / 1000:.3f} ns)"
+            if axis.unit != "bin" and np.isfinite(width):
+                fwhm += f" ({width * axis.bin_width(trace):.3f} {axis.unit})"
             summary += (f"\nAmplitude {trace.peak_amplitude[0]:.2f} counts above background"
                         f"\nSNR {trace.peak_snr[0]:.2f} · FWHM {fwhm}")
         else:

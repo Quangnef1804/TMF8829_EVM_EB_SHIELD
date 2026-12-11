@@ -26,25 +26,26 @@ def print_series(maps, summary, zone, zero_bin, match_bins):
     row, col = zone
     frames = len(maps["frame_indices"])
     width_ps = maps["bin_width_ps"]
-    time_bin_ns = width_ps / 1000 if np.isfinite(width_ps) and width_ps > 0 else np.nan
     origin = maps["zero_bin"] if zero_bin is None else zero_bin
-    has_time = np.isfinite(time_bin_ns)
+    has_time = np.isfinite(width_ps) and width_ps > 0
     if zero_bin is not None and not has_time:
         raise ValueError("A known bin width is required to use the supplied zero bin.")
     calibrated = np.isfinite(origin)
     print(f"TMF8829 histogram sequence | {maps['mode']} | {frames} frames")
     print(f"Capture: {maps['source_npz']}")
-    print(f"Bins per zone: {maps['histogram_bins']} | peak matching tolerance (bins): {match_bins:g}")
+    width_label = f"{width_ps:g} ps/bin" if has_time else "n/a"
+    print(f"Bins per zone: {maps['histogram_bins']} | bin width: {width_label}"
+          f" | peak matching tolerance (bins): {match_bins:g}")
     multi_rate = summary["multi_peak_rate"]
     print(f"Zones with multiple peaks in at least one frame: {np.count_nonzero(multi_rate)}/{multi_rate.size}")
     print(f"\nZone [{row}, {col}]")
     print(f"Frames with multiple peaks: {multi_rate[row, col]:.1%}")
     gap_bins = summary["median_gap_bins"][row, col]
-    gap_ns = summary["median_gap_ns"][row, col]
+    gap_ps = summary["median_gap_ps"][row, col]
     if np.isfinite(gap_bins):
         gap = f"{gap_bins:g} bins"
         if has_time:
-            gap += f" / {gap_ns:.3f} ns"
+            gap += f" / {gap_ps:.3f} ps"
         print(f"Median closest peak gap: {gap} | frames with a retained pair: {summary['gap_rate'][row, col]:.1%}")
     else:
         print("Median closest peak gap: n/a")
@@ -58,7 +59,7 @@ def print_series(maps, summary, zone, zero_bin, match_bins):
     rates = summary["track_detection_rate"][row, col]
     for index, (position, rate) in enumerate(zip(bins, rates), start=1):
         if np.isfinite(position):
-            timing = f" | {(position - (origin if calibrated else 0)) * time_bin_ns:.3f} ns" if has_time else ""
+            timing = f" | {(position - (origin if calibrated else 0)) * width_ps:.3f} ps" if has_time else ""
             print(f"  Track {index}: median bin {position:g}{timing} | detected in {rate:.1%} of frames")
     if not np.isfinite(bins).any():
         print("  No detected tracks.")
@@ -92,12 +93,12 @@ def compare_histograms(entries, *, frame, raw, zero_bin, max_peaks, min_snr, min
             print("  No peak passed the selection.")
         for index, peak in enumerate(trace.peak_bins):
             position = f"bin {peak}"
-            if axis.unit == "ns":
-                position += f" ({x[peak]:.3f} ns)"
+            if axis.unit != "bin":
+                position += f" ({x[peak]:.3f} {axis.unit})"
             fwhm = trace.peak_fwhm[index]
             width = f"{fwhm:.2f} bins" if np.isfinite(fwhm) else "n/a"
-            if axis.unit == "ns" and np.isfinite(fwhm):
-                width += f" ({fwhm * trace.bin_width_ps / 1000:.3f} ns)"
+            if axis.unit != "bin" and np.isfinite(fwhm):
+                width += f" ({fwhm * axis.bin_width(trace):.3f} {axis.unit})"
             print(f"  Peak {index + 1}: {position} | amplitude {trace.peak_amplitude[index]:.2f} counts above background"
                   f" | SNR {trace.peak_snr[index]:.2f} | FWHM {width}")
     if not no_plot:
@@ -119,8 +120,8 @@ def main():
     mode.add_argument("--maps", action="store_true", help="Extract feature maps for the entire grid")
     mode.add_argument("--play", action="store_true", help="Play saved histograms for the selected zone")
     mode.add_argument("--series", action="store_true", help="Summarize peak repeatability and distance stability")
-    parser.add_argument("--axis", choices=("auto", "bin", "ns"),
-                        help="Comparison axis (default: auto)")
+    parser.add_argument("--axis", choices=("auto", "bin", "ps", "ns"),
+                        help="Comparison axis (default: auto, using ps for time)")
     parser.add_argument("--normalize", action="store_true",
                         help="Scale each comparison curve by its own maximum for display")
     parser.add_argument("--fps", type=float, help="Playback frames per second (default: 5)")

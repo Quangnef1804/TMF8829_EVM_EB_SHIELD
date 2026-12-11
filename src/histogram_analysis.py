@@ -221,14 +221,16 @@ def summarize_series(maps: dict, *, match_bins: float) -> dict:
     gaps = closest_peak_gap(positions)
     median_gap = np.ma.median(np.ma.masked_invalid(gaps), axis=0).filled(np.nan)
     width_ps = maps["bin_width_ps"]
-    time_bin_ns = width_ps / 1000 if np.isfinite(width_ps) and width_ps > 0 else np.nan
+    width_ps = width_ps if np.isfinite(width_ps) and width_ps > 0 else np.nan
+    gaps_ps = median_gap * width_ps
     return {
         "track_median_bins": track_bins,
         "track_detection_rate": track_rates,
         "multi_peak_rate": (maps["peak_count_map"] >= 2).mean(axis=0),
         "gap_rate": np.isfinite(gaps).mean(axis=0),
         "median_gap_bins": median_gap,
-        "median_gap_ns": median_gap * time_bin_ns,
+        "median_gap_ps": gaps_ps,
+        "median_gap_ns": gaps_ps / 1000,  # Retain the nanosecond field for existing callers.
         "distance_median_mm": np.ma.median(np.ma.masked_invalid(distances), axis=0).filled(np.nan),
         "distance_sd_mm": np.sqrt(variance),
         "distance_valid_rate": valid.mean(axis=0),
@@ -265,6 +267,12 @@ class ComparisonAxis:
     label: str
     unit: str
     notes: tuple[str, ...] = ()
+
+    def bin_width(self, trace: HistogramTrace) -> float:
+        """Return one bin in the units of this axis."""
+        if self.unit == "bin":
+            return 1.0
+        return trace.bin_width_ps / 1000 if self.unit == "ns" else trace.bin_width_ps
 
 
 def build_histogram_trace(path: Path, label: str, zone: tuple[int, int], *, frame: int | None = None,
@@ -305,8 +313,8 @@ def histogram_comparison_axis(traces: list[HistogramTrace], axis: str = "auto") 
     """Use bin coordinates for matching grids and per-trace time otherwise."""
     if len(traces) < 2:
         raise ValueError("Select at least two captures to compare.")
-    if axis not in ("auto", "bin", "ns"):
-        raise ValueError("The comparison axis must be auto, bin, or ns.")
+    if axis not in ("auto", "bin", "ps", "ns"):
+        raise ValueError("The comparison axis must be auto, bin, ps, or ns.")
     widths = np.array([trace.bin_width_ps for trace in traces], dtype=np.float64)
     known_widths = np.isfinite(widths) & (widths > 0)
     equal_widths = known_widths.all() and np.allclose(widths, widths[0])
@@ -319,7 +327,7 @@ def histogram_comparison_axis(traces: list[HistogramTrace], axis: str = "auto") 
     indices = tuple(np.arange(trace.counts.size, dtype=np.float64) for trace in traces)
     if axis == "bin" or (axis == "auto" and equal_grid and not (different_zeros and known_widths.all())):
         if not equal_grid:
-            raise ValueError("The captures have different or unverified bin grids. Use ns with known bin widths.")
+            raise ValueError("The captures have different or unverified bin grids. Use ps with known bin widths.")
         notes = []
         if not equal_widths:
             notes.append("Bin widths unavailable. Only the bin indices can be compared.")
@@ -331,14 +339,17 @@ def histogram_comparison_axis(traces: list[HistogramTrace], axis: str = "auto") 
         missing = ", ".join(trace.label for trace, valid in zip(traces, known_widths) if not valid)
         raise ValueError(f"Time-axis comparison requires a known bin width for each capture. Missing for {missing}.")
     origins = zeros if calibrated else np.zeros(len(traces))
-    coordinates = tuple((bins - zero) * (width / 1000) for bins, zero, width in zip(indices, origins, widths))
-    label = "Calibrated time of flight (ns)" if calibrated else "Time on histogram axis (ns)"
+    unit = "ns" if axis == "ns" else "ps"
+    if unit == "ns":
+        widths = widths / 1000
+    coordinates = tuple((bins - zero) * width for bins, zero, width in zip(indices, origins, widths))
+    label = "Calibrated time of flight" if calibrated else "Time on histogram axis"
     notes = []
     if not calibrated:
         notes.append("Time is measured from bin 0 in every capture because at least one zero is unavailable.")
     if not equal_widths:
         notes.append("Bin widths differ. Raw counts are the counts per original bin.")
-    return ComparisonAxis(coordinates, label, "ns", tuple(notes))
+    return ComparisonAxis(coordinates, f"{label} ({unit})", unit, tuple(notes))
 
 
 if __name__ == "__main__":
