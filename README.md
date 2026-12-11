@@ -1,5 +1,9 @@
 # TMF8829 EVM EB Shield
 
+<p align="center">
+  <img src="reports/Pictures/TMF8829%20Sensor.jpg" alt="TMF8829 EVM Shield board" width="500">
+</p>
+
 Capture and analyze multi-zone direct time-of-flight (dToF) measurements from the ams OSRAM TMF8829 EVM Shield. Use Python for direct USB-C capture or record from the vendor GUI. Both routes save data as `.npz` for offline analysis.
 
 | I want to… | Start here |
