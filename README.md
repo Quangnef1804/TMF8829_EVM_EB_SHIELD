@@ -161,7 +161,7 @@ Timing uses the width stored in the capture. The Exp 1 files use 200 ps/bin in 8
 | **Author** | Quang Anh Pham |
 | **University** | [Vietnam Japan University](https://vju.ac.vn/en/home/), Vietnam National University, Hanoi |
 | **Graduate program** | [Master's Program in Computer Science and Engineering](https://vju.ac.vn/thac-si-khoa-hoc-va-ky-thuat-may-tinh/) |
-| **Report** | [NAIST Internship Report (English, DOCX)](reports/NAIST%20Internship%20report%20%28eng%29.docx) |
+| **Report** | NAIST Internship Report (English, DOCX), available locally |
 
 ## References
 

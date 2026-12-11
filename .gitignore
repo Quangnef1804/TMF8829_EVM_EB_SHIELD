@@ -9,6 +9,7 @@ __pycache__/
 /outputs/*
 !/outputs/20261210.7z
 /references/Bản dịch TV/
+/reports/
 
 # Official driver checkouts created by drivers/setup_drivers.py
 /drivers/tmf8829_driver_python/
