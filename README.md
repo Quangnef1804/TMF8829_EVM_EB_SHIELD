@@ -165,7 +165,7 @@ Timing uses the width stored in the capture. The Exp 1 files use 200 ps/bin in 8
 | **Author** | Quang Anh Pham |
 | **University** | [Vietnam Japan University](https://vju.ac.vn/en/home/), Vietnam National University, Hanoi |
 | **Graduate program** | [Master's Program in Computer Science and Engineering](https://vju.ac.vn/thac-si-khoa-hoc-va-ky-thuat-may-tinh/) |
-| **Report** | NAIST Internship Report (English, DOCX), available locally |
+| **Report** | [English report (PDF)](reports/EXPERIMENTAL%20EVALUATION%20OF%20THE%20TMF8829_EVM_EB_SHIELD%20SENSOR%20REPORT.pdf), [Vietnamese report (Word)](reports/OMI%20LAB%2C%20NAIST%20B%C3%81O%20C%C3%81O%20TH%E1%BB%B0C%20T%E1%BA%ACP_VIE_NEW.docx) |
 
 ## References
 
